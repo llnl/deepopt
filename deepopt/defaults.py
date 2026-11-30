@@ -60,6 +60,8 @@ OPTIMIZATION_PROFILES = {
         "batch_limit_high": 15,
         "batch_limit_low": 5,
         "maxiter": 200,
+        "ts_candidate_pool_size": None,
+        "ts_unique": True,
         "n_fantasies": 128,
         "torch_num_threads": None,
         "torch_num_threads_fraction": 0.8,
@@ -77,6 +79,8 @@ OPTIMIZATION_PROFILES = {
         "batch_limit_high": 32,
         "batch_limit_low": 8,
         "maxiter": 200,
+        "ts_candidate_pool_size": None,
+        "ts_unique": True,
         "n_fantasies": 64,
         "torch_num_threads": None,
         "torch_num_threads_fraction": 0.8,
@@ -94,6 +98,8 @@ OPTIMIZATION_PROFILES = {
         "batch_limit_high": 8,
         "batch_limit_low": 4,
         "maxiter": 100,
+        "ts_candidate_pool_size": None,
+        "ts_unique": True,
         "n_fantasies": 32,
         "torch_num_threads": "auto",
         "torch_num_threads_fraction": 0.8,
@@ -116,6 +122,8 @@ class Defaults:
         `Default value: 'GP'`
     :cvar multi_fidelity: The default value on whether to run multi-fidelity
         settings or not. `Default value: False`
+    :cvar ts_unique: Select distinct TS candidates; False permits duplicates.
+    :cvar ts_candidate_pool_size: Sobol pool size for TS; None resolves to max(1024, 4 * batch size).
     :cvar num_candidates: The default number of candidates. `Default value: 2`
     :cvar fidelity_cost: The default fidelity cost range. `Default value: '[1,10]'`
     :cvar num_restarts_low: The default value for the number of restarts to use (low).
@@ -139,6 +147,9 @@ class Defaults:
     :cvar nonlinear_optimization_retries: Default retries after nonlinear optimizer warnings. `Default value: 1`
     """
 
+    ts_unique: bool = True
+    # None resolves to max(1024, 4 * requested batch size).
+    ts_candidate_pool_size = None
     random_seed: int = 4321
     k_folds: int = 5
     model_type: str = "GP"
@@ -161,3 +172,4 @@ class Defaults:
     nonlinear_initial_raw_samples = None
     nonlinear_initial_max_tries: int = 5
     nonlinear_optimization_retries: int = 1
+
