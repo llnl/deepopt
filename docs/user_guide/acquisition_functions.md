@@ -1,5 +1,5 @@
 # Acquisition functions
-There are currently four acquisition functions available for single-fidelity optimization: Expected Improvement (EI), Noisy Expected Improvement (NEI), Knowledge Gradient (KG), and Max Value Entropy (MaxValEntropy). The last two (KG & Max Value Entropy) are also available for multi-fidelity optimization. These acquisition functions are built around the associated [BoTorch acquisition functions](https://botorch.org/api/acquisition.html#acquisitionfunction): qExpectedImprovement, qNoisyExpectedImprovement, qKnowledgeGradient, and qMaxValueEntropy. We briefly describe the strengths and weaknesses of each acquisition.
+There are currently four acquisition functions available for single-fidelity optimization: Expected Improvement (EI), Noisy Expected Improvement (NEI), Knowledge Gradient (KG), and Max Value Entropy (MaxValEntropy). The last two (KG & Max Value Entropy) are also available for multi-fidelity optimization. Risk measures, including Value-at-Risk (VaR) and Conditional Value-at-Risk (CVaR), are supported with EI, NEI, and KG; MaxValEntropy does not currently support risk measures. These acquisition functions are built around the associated [BoTorch acquisition functions](https://botorch.org/api/acquisition.html#acquisitionfunction): qExpectedImprovement, qNoisyExpectedImprovement, qKnowledgeGradient, and qMaxValueEntropy. We briefly describe the strengths and weaknesses of each acquisition.
 
 ## EI
 This is one of the simplest acquisition functions for Bayesian optimization. It selects points that optimize improvement over the best function value found thus far (weighted by the probability of achieving such improvement). The interpretation is straightforward, but EI tends to favor exploitation over exploration and can get stuck near local optima.
@@ -12,3 +12,48 @@ Knowledge gradient attempts to reduce EI's heavy exploitation by selecting a poi
 
 ## MaxValEntropy
 Max Value Entropy selects points to minimize its uncertainty about the optimal value. This indirect approach allows it to heavily favor exploration before zooming in on promising spots in the input space. Its information-theoretic foundation also easily extends to the multi-fidelity setting (a low-fidelity candidate is selected if it helps minimize uncertainty about the high-fidelity optimum).
+
+## Supported combinations
+
+| Feature | EI | NEI | KG | MaxValEntropy |
+| ------- | -- | --- | -- | ------------- |
+| Single-fidelity optimization | Yes | Yes | Yes | Yes |
+| Multi-fidelity optimization | No | No | Yes | Yes |
+| VaR/CVaR risk measures | Yes | Yes | Yes | No |
+| Linear constraints | Yes | Yes | Yes | Yes, with candidate-set filtering |
+| Nonlinear constraints | Yes | Yes | No | Single-fidelity only |
+
+`KG` and entropy-style acquisition functions use the lower-budget optimization profile settings because they are more expensive. Entropy acquisitions use a sampled candidate set before continuous optimization. Equality constraints are not supported for these candidate sets; use inequality or nonlinear constraints instead. Nonlinear constraints are not currently supported with KG. For nonlinear constraints, `initialization_only` mode filters optimizer starts but does not guarantee final feasibility. See [Candidate Generation](candidate_generation.md) for constraint syntax, risk options, and `propose_best` behavior.
+
+## Risk measures and input perturbations
+
+VaR and CVaR wrap the acquisition objective with input perturbations. The perturbation standard deviations are specified in original input units through `x_stddev` in the Python API or `--X-stddev` in the CLI. DeepOpt scales these values internally before calling BoTorch. For multi-fidelity runs, the fidelity-column standard deviation is set to zero so the risk transform does not change fidelity.
+
+```python
+model.optimize(
+    outfile="suggested_inputs.npy",
+    learner_file="learner_GP.ckpt",
+    acq_method="EI",
+    risk_measure="CVaR",
+    risk_level=0.8,
+    risk_n_deltas=128,
+    x_stddev=[0.02, 0.02, 0.02],
+)
+```
+
+You can also evaluate risk values at existing points from a self-describing checkpoint:
+
+```python
+from deepopt.models import load_deepopt_wrapper
+
+model = load_deepopt_wrapper("learner_GP.ckpt")
+values = model.get_cvar(
+    risk_level=0.8,
+    x_stddev=[0.02, 0.02, 0.02],
+    risk_n_deltas=128,
+)
+```
+
+## `propose_best`
+
+`propose_best=True` reserves the first returned candidate for the current posterior maximizer. DeepOpt then uses the selected acquisition function for the remaining `num_candidates - 1` points. In multi-fidelity optimization, this posterior maximizer is found at the target fidelity and the fidelity column is appended before saving candidates in original input units. See [Candidate Generation](candidate_generation.md#propose_best) for CLI usage.

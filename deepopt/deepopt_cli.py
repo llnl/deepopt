@@ -3,20 +3,106 @@ This module establishes the entrypoint to the DeepOpt library and handles the
 creation of all commands and options via the
 [Click](https://click.palletsprojects.com/en/latest/) library.
 """
+import importlib.util
+import inspect
 import json
 from gettext import ngettext
-from typing import Any, List, Mapping, Tuple, Union
+from typing import Any, Callable, List, Mapping, Tuple, Type, Union
 
 import click
-import torch
+import numpy as np
 from click.core import iter_params_for_processing
 
 from deepopt.configuration import ConfigSettings
 from deepopt.defaults import Defaults
-from deepopt.models import DelUQModel, GPModel, NNEnsembleModel
 
 
-def get_deepopt_model(model_type: str) -> Union[GPModel, DelUQModel, NNEnsembleModel]:
+def _parse_linear_constraints(value: Union[str, None], option_name: str) -> Union[List[Tuple[List[int], List[float], float]], None]:
+    """
+    Parse CLI JSON for BoTorch-style linear acquisition constraints.
+
+    The JSON value must be a list of constraints, where each constraint is
+    ``[indices, coefficients, rhs]``. Indices must be integers, coefficients and
+    ``rhs`` must be numeric, and the constraint is written in original input units.
+    Inequality constraints use ``sum(coefficients[i] * x[indices[i]]) >= rhs``;
+    equality constraints use the same left-hand side with equality.
+
+    :param value: JSON string supplied to the Click option, or ``None``.
+    :param option_name: Option name used in validation error messages.
+    :returns: Parsed constraints as ``(indices, coefficients, rhs)`` tuples, or ``None``.
+    :raises click.BadParameter: If the JSON structure or numeric types are invalid.
+    """
+    if value is None:
+        return None
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise click.BadParameter(f"{option_name} must be valid JSON: {exc}") from exc
+    if not isinstance(parsed, list):
+        raise click.BadParameter(f"{option_name} must be a JSON list of constraints.")
+    constraints = []
+    for item in parsed:
+        if not isinstance(item, list) or len(item) != 3:
+            raise click.BadParameter(f"Each {option_name} entry must be [indices, coefficients, rhs].")
+        indices, coefficients, rhs = item
+        if not isinstance(indices, list) or not isinstance(coefficients, list):
+            raise click.BadParameter(f"{option_name} indices and coefficients must be lists.")
+        if len(indices) != len(coefficients):
+            raise click.BadParameter(f"{option_name} indices and coefficients must have the same length.")
+        if any(isinstance(index, bool) or not isinstance(index, int) for index in indices):
+            raise click.BadParameter(f"{option_name} indices must be integers.")
+        try:
+            constraints.append((indices, [float(coefficient) for coefficient in coefficients], float(rhs)))
+        except (TypeError, ValueError) as exc:
+            raise click.BadParameter(f"{option_name} entries must contain integer indices and numeric coefficients/rhs.") from exc
+    return constraints
+
+
+def _load_nonlinear_constraints(reference: Union[str, None]) -> Union[List[Callable], None]:
+    """
+    Load trusted nonlinear inequality constraints from a local Python file.
+
+    ``reference`` must use ``path/to/file.py:function_name``. The named object may
+    be a constraint callable itself or a zero-argument factory returning a callable
+    or list of callables. Constraint callables receive candidate tensors in original
+    input units, and points are feasible when every callable returns values ``>= 0``.
+    The CLI maps ``--nonlinear-mode initialization-only`` to the API value
+    ``initialization_only`` after loading.
+
+    :param reference: Constraint loader reference, or ``None``.
+    :returns: A list of loaded constraint callables, or ``None``.
+    :raises click.BadParameter: If the reference cannot be loaded or does not produce callables.
+    """
+    if reference is None:
+        return None
+    script_path, separator, function_name = reference.partition(":")
+    if not separator or not function_name:
+        raise click.BadParameter("Use --nonlinear-inequality-constraints path/to/file.py:function_name.")
+    spec = importlib.util.spec_from_file_location("deepopt_cli_constraints", script_path)
+    if spec is None or spec.loader is None:
+        raise click.BadParameter(f"Could not load constraint script {script_path}.")
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except FileNotFoundError as exc:
+        raise click.BadParameter(f"Constraint script does not exist: {script_path}.") from exc
+    function = getattr(module, function_name, None)
+    if function is None:
+        raise click.BadParameter(f"Constraint script {script_path} has no function {function_name}.")
+    if not callable(function):
+        raise click.BadParameter(f"{function_name} in {script_path} is not callable.")
+    if len(inspect.signature(function).parameters) == 0:
+        constraints = function()
+    else:
+        constraints = function
+    if callable(constraints):
+        return [constraints]
+    if isinstance(constraints, (list, tuple)) and all(callable(constraint) for constraint in constraints):
+        return list(constraints)
+    raise click.BadParameter("Nonlinear constraint function must return a callable or a list of callables.")
+
+
+def get_deepopt_model(model_type: str) -> Type[Any]:
     """
     Given the type of model by the user, return the correct model
     object from the DeepOpt library to use for training/optimizing.
@@ -25,17 +111,20 @@ def get_deepopt_model(model_type: str) -> Union[GPModel, DelUQModel, NNEnsembleM
 
     :returns: A DeepOpt model to use for training/optimizing
     """
+    from deepopt.models import DelUQModel, GPModel, NNEnsembleModel, TabPFNModel
+
     if model_type == "GP":
         deepopt_model = GPModel
     elif model_type == "delUQ":
         deepopt_model = DelUQModel
     elif model_type == "nnEnsemble":
         deepopt_model = NNEnsembleModel
+    elif model_type == "TabPFN":
+        deepopt_model = TabPFNModel
     else:
-        raise ValueError(f"The model type {model_type} is not a valid DeepOpt model. Valid models are 'GP', 'delUQ', and 'nnEnsemble'.")
+        raise ValueError(f"The model type {model_type} is not a valid DeepOpt model. Valid models are 'GP', 'delUQ', 'nnEnsemble', and 'TabPFN'.")
 
     return deepopt_model
-
 
 class DeepoptCommand(click.Command):
     """
@@ -171,7 +260,7 @@ def deepopt_cli():
     help="What kind of surrogate are you using?",
     default=Defaults.model_type,
     show_default=True,
-    type=click.Choice(["GP", "delUQ","nnEnsemble"]),
+    type=click.Choice(["GP", "delUQ", "nnEnsemble", "TabPFN"]),
 )
 @click.option(
     "-c",
@@ -197,6 +286,14 @@ def deepopt_cli():
     type=click.INT,
 )
 @click.option(
+    "-d",
+    "--device",
+    help="Device to use (cpu/gpu/auto)",
+    default="auto",
+    show_default=True,
+    type=click.Choice(["cpu","gpu","cuda","auto"])
+)
+@click.option(
     "--multi-fidelity",
     help="Single or multi-fidelity?",
     is_flag=True,
@@ -207,17 +304,22 @@ def deepopt_cli():
 def learn(
     infile,
     outfile,
-    config_file,
     bounds,
+    model_type,
+    config_file,
     random_seed,
     k_folds,
-    model_type,
+    device,
     multi_fidelity,
 ) -> None:
     """
-    Train a model on a dataset and save that model to an output file.
+    Train a surrogate from a NumPy ``.npz`` dataset and save a checkpoint.
+
+    Training files must contain ``X`` and ``y`` arrays. Bounds are supplied as
+    JSON in original input units. In multi-fidelity mode, the last input column
+    is interpreted as an integer fidelity index.
     """
-    bounds = torch.FloatTensor(json.loads(bounds)).T
+    bounds = np.array(json.loads(bounds),dtype=np.float32).T
 
     config_settings = ConfigSettings(model_type, config_file=config_file)
 
@@ -230,6 +332,7 @@ def learn(
         random_seed=random_seed,
         bounds=bounds,
         k_folds=k_folds,
+        device=device,
     )
     model.learn(outfile=outfile)
 
@@ -240,7 +343,7 @@ def learn(
     "--infile",
     help="Training data path.",
     type=click.Path(exists=True),
-    required=True,
+    required=False,
 )
 @click.option(
     "-o",
@@ -261,15 +364,15 @@ def learn(
     "--bounds",
     help="Bounds for each input dimension.",
     type=click.STRING,
-    required=True,
+    required=False,
 )
 @click.option(
     "-a",
     "--acq-method",
     help="""
               \b
-              The acquisiton function.
-              [NOTE: Some acquistion functions only work with a specific fidelity.]
+              The acquisition function.
+              [NOTE: Some acquisition functions only work with a specific fidelity.]
               \b
               Single    - [KG|MaxValEntropy|EI|NEI]
               Multi     - [KG|MaxValEntropy]
@@ -283,7 +386,7 @@ def learn(
     help="What kind of surrogate are you using?",
     show_default=True,
     default=Defaults.model_type,
-    type=click.Choice(["GP", "delUQ","nnEnsemble"]),
+    type=click.Choice(["GP", "delUQ", "nnEnsemble", "TabPFN"]),
 )
 @click.option(
     "-c",
@@ -309,6 +412,14 @@ def learn(
     show_default=True,
 )
 @click.option(
+    "-d",
+    "--device",
+    help="Device to use (cpu/gpu/auto)",
+    default="auto",
+    show_default=True,
+    type=click.Choice(["cpu","gpu","cuda","auto"])
+)
+@click.option(
     "--multi-fidelity",
     help="Single or multi-fidelity?",
     is_flag=True,
@@ -322,9 +433,15 @@ def learn(
     type=click.STRING,
     default=Defaults.fidelity_cost,
     show_default=True,
-    cls=ConditionalOption,
-    depends_on="multi_fidelity",
-    equal_to=True,
+)
+@click.option(
+    "-v",
+    "--verbose",
+    help="Print details of model evaluations and fantasy training.",
+    is_flag=True,
+    default=False,
+    show_default=True,
+    type=click.BOOL
 )
 @click.option(
     "--risk-measure",
@@ -347,24 +464,61 @@ def learn(
 )
 @click.option(
     "--X-stddev",
-    help="Uncertainity in X (stddev) in each dimension. [example: --X-stddev [0.00005]].",
+    help="Uncertainty in X (stddev) in each dimension. [example: --X-stddev [0.00005]].",
     type=click.STRING,
     cls=ConditionalOption,
     depends_on="risk_measure",
 )
 @click.option(
-    "--n-fantasies",
-    help="Number of fantasy models to use.",
-    default=Defaults.n_fantasies,
-    type=click.INT,
-    show_default=True,
-)
-@click.option(
     "--propose-best",
     help="Select first candidate using surrogate optimum.",
+    is_flag=True,
     type=click.BOOL,
     default=False,
     show_default=True,
+)
+@click.option(
+    "--integer-fidelities",
+    help="Convert fidelity column to integers when saving.",
+    is_flag=True,
+    type=click.BOOL,
+    default=False,
+    show_default=True,
+)
+@click.option(
+    "--inequality-constraints",
+    help="JSON list of linear inequality constraints [indices, coefficients, rhs] in original input units.",
+    type=click.STRING,
+)
+@click.option(
+    "--equality-constraints",
+    help="JSON list of linear equality constraints [indices, coefficients, rhs] in original input units.",
+    type=click.STRING,
+)
+@click.option(
+    "--nonlinear-inequality-constraints",
+    help="Trusted Python constraint loader in the form path/to/file.py:function_name.",
+    type=click.STRING,
+)
+@click.option(
+    "--nonlinear-mode",
+    help="How to use nonlinear constraints. Defaults to optimization.nonlinear_mode.",
+    type=click.Choice(["enforce", "initialization-only"]),
+)
+@click.option(
+    "--nonlinear-initial-raw-samples",
+    help="Raw samples used when searching for nonlinear-feasible initial conditions.",
+    type=click.INT,
+)
+@click.option(
+    "--nonlinear-initial-max-tries",
+    help="Maximum attempts to find nonlinear-feasible initial conditions. Defaults to optimization.nonlinear_initial_max_tries.",
+    type=click.INT,
+)
+@click.option(
+    "--nonlinear-optimization-retries",
+    help="Additional retries after nonlinear constrained optimizer failure warnings. Defaults to optimization.nonlinear_optimization_retries.",
+    type=click.IntRange(min=0),
 )
 def optimize(
     infile,
@@ -376,37 +530,88 @@ def optimize(
     random_seed,
     model_type,
     num_candidates,
+    device,
     multi_fidelity,
     fidelity_cost,
+    verbose,
     risk_measure,
     risk_level,
     risk_n_deltas,
     x_stddev,
-    n_fantasies,
     propose_best,
+    integer_fidelities,
+    inequality_constraints,
+    equality_constraints,
+    nonlinear_inequality_constraints,
+    nonlinear_mode,
+    nonlinear_initial_raw_samples,
+    nonlinear_initial_max_tries,
+    nonlinear_optimization_retries,
 ) -> None:
     """
-    Load in the model created by `learn` and use it to propose new simulation points.
+    Load a trained checkpoint and propose new simulation points.
+
+    Self-describing checkpoints provide their own training data, bounds, model type,
+    and config settings. Legacy checkpoints still require JSON-encoded ``--bounds``
+    and the original ``--infile``. Risk, linear constraints, and nonlinear
+    constraints are specified in original input units. Omitted nonlinear control
+    flags fall back to values in the ``optimization`` config section.
     """
-    bounds = torch.FloatTensor(json.loads(bounds)).T
+    from deepopt.models import AcquisitionOptimizationConstraints, get_checkpoint_metadata, load_deepopt_wrapper
 
-    config_settings = ConfigSettings(model_type, config_file=config_file)
-
-    deepopt_model = get_deepopt_model(model_type)
-
-    model = deepopt_model(
-        config_settings=config_settings,
-        data_file=infile,
-        multi_fidelity=multi_fidelity,
-        random_seed=random_seed,
-        bounds=bounds,
-    )
+    checkpoint_metadata = get_checkpoint_metadata(learner_file)
+    if checkpoint_metadata is None:
+        # Legacy checkpoints do not include the data and bounds needed to rebuild a wrapper.
+        if infile is None:
+            raise click.UsageError("Legacy checkpoints require --infile.")
+        if bounds is None:
+            raise click.UsageError("Legacy checkpoints require --bounds.")
+        bounds = np.array(json.loads(bounds),dtype=np.float32).T
+        config_settings = ConfigSettings(model_type, config_file=config_file)
+        deepopt_model = get_deepopt_model(model_type)
+        model = deepopt_model(
+            config_settings=config_settings,
+            data_file=infile,
+            multi_fidelity=multi_fidelity,
+            random_seed=random_seed,
+            bounds=bounds,
+            device=device,
+            verbose=verbose,
+        )
+    else:
+        model = load_deepopt_wrapper(learner_file, device=device, verbose=verbose)
+        if config_file is not None:
+            optimize_config_settings = ConfigSettings(checkpoint_metadata["model_type"], config_file=config_file)
+            if "optimization" in optimize_config_settings:
+                model.config_settings.set_setting(
+                    "optimization",
+                    optimize_config_settings.get_setting("optimization"),
+                )
 
     risk_measure = None if risk_measure == "None" else risk_measure
     if risk_measure:
-        x_stddev = torch.FloatTensor(json.loads(x_stddev))
-    if multi_fidelity:
-        fidelity_cost = torch.FloatTensor(json.loads(fidelity_cost))
+        # x_stddev = torch.tensor(json.loads(x_stddev),dtype=torch.float,device=device)
+        x_stddev = np.array(json.loads(x_stddev),dtype=np.float32)
+    if model.multi_fidelity:
+        # fidelity_cost = torch.tensor(json.loads(fidelity_cost),dtype=torch.float,device=device)
+        fidelity_cost = np.array(json.loads(fidelity_cost),dtype=np.float32)
+    else:
+        fidelity_cost = None
+        integer_fidelities = False
+    optimization_constraints = AcquisitionOptimizationConstraints(
+        inequality_constraints=_parse_linear_constraints(inequality_constraints, "--inequality-constraints"),
+        equality_constraints=_parse_linear_constraints(equality_constraints, "--equality-constraints"),
+        nonlinear_inequality_constraints=_load_nonlinear_constraints(nonlinear_inequality_constraints),
+        nonlinear_mode=nonlinear_mode.replace("-", "_") if nonlinear_mode is not None else None,
+        nonlinear_initial_raw_samples=nonlinear_initial_raw_samples,
+        nonlinear_initial_max_tries=nonlinear_initial_max_tries,
+        nonlinear_optimization_retries=nonlinear_optimization_retries,
+    )
+    if not any(
+        getattr(optimization_constraints, key) is not None
+        for key in ("inequality_constraints", "equality_constraints", "nonlinear_inequality_constraints")
+    ):
+        optimization_constraints = None
     model.optimize(
         outfile=outfile,
         learner_file=learner_file,
@@ -417,8 +622,9 @@ def optimize(
         risk_level=risk_level,
         risk_n_deltas=risk_n_deltas,
         x_stddev=x_stddev,
-        n_fantasies=n_fantasies,
         propose_best=propose_best,
+        integer_fidelities=integer_fidelities,
+        optimization_constraints=optimization_constraints,
     )
 
 
