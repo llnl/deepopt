@@ -88,6 +88,8 @@ Any setting specified alongside `profile` overrides that profile value. If `prof
 | `raw_samples_high` / `raw_samples_low` | Number of raw Sobol samples used to initialize local optimization. |
 | `batch_limit_high` / `batch_limit_low` | Number of restart batches evaluated together. Larger values can improve CPU/GPU utilization but increase memory use. |
 | `maxiter` | Maximum local optimizer iterations. |
+| `ts_candidate_pool_size` | TS-only Sobol pool size, independent of batch size. `null` uses the [DeepOpt heuristic](candidate_generation.md#batch-thompson-sampling); see that section for overrides and memory costs. |
+| `ts_unique` | Defaults to `true` for distinct TS selections. `false` uses BoTorch sampling with replacement and can return duplicates; see [batch TS](candidate_generation.md#batch-thompson-sampling). |
 | `n_fantasies` | Number of fantasy models for KG/MES-family acquisition functions. Larger values can improve Monte Carlo accuracy but can be much slower. |
 | `torch_num_threads` | PyTorch intra-op thread count. Use `auto`, an integer, or `null`. |
 | `torch_num_threads_fraction` | Fraction of available CPUs to use when `torch_num_threads: auto` and more than 8 CPUs are available. Default is `0.8`. |
@@ -122,3 +124,4 @@ See [Candidate Generation](candidate_generation.md#nonlinear-constraints) for no
 Budget settings, restart counts, batch limits, `maxiter`, `n_fantasies`, `nonlinear_initial_raw_samples`, and `nonlinear_initial_max_tries` must be positive integers when provided. `nonlinear_initial_raw_samples` may also be `null`. `nonlinear_optimization_retries` must be a non-negative integer. `torch_num_threads` may be `auto`, `null`, or a positive integer. `torch_num_threads_fraction` must be in `(0, 1]`. Unknown keys under `optimization:` raise an error.
 
 For acquisition constraints, risk-aware candidate generation, and `propose_best`, see [Candidate Generation](candidate_generation.md).
+

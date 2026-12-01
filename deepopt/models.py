@@ -24,6 +24,7 @@ from botorch.acquisition.utils import project_to_target_fidelity
 from botorch.acquisition.knowledge_gradient import qKnowledgeGradient, qMultiFidelityKnowledgeGradient
 from botorch.acquisition.objective import ExpectationPosteriorTransform
 from botorch.acquisition.risk_measures import CVaR, RiskMeasureMCObjective, VaR
+from botorch.generation.sampling import MaxPosteriorSampling
 from botorch.models.deterministic import DeterministicModel
 from botorch.models.gp_regression_fidelity import SingleTaskGP, SingleTaskMultiFidelityGP
 from botorch.models.model import Model
@@ -33,6 +34,7 @@ from botorch.optim.optimize import optimize_acqf, optimize_acqf_mixed
 from botorch.utils.sampling import draw_sobol_samples
 from botorch.sampling.qmc import MultivariateNormalQMCEngine
 from gpytorch.mlls.exact_marginal_log_likelihood import ExactMarginalLogLikelihood
+from gpytorch.settings import fast_computations
 from sklearn.model_selection import KFold
 from torch.utils.data import DataLoader, SubsetRandomSampler, TensorDataset
 
@@ -48,8 +50,11 @@ from deepopt.surrogate_utils import MLP as Arch
 from deepopt.surrogate_utils import create_optimizer
 
 
+# Preserve the legacy default object; an omitted TS cost resolves to None.
+_DEFAULT_FIDELITY_COST = torch.tensor(json.loads(Defaults.fidelity_cost), dtype=torch.float)
 DEEPOPT_CHECKPOINT_KEY = "deepopt_checkpoint"
 DEEPOPT_CHECKPOINT_SCHEMA_VERSION = 1
+_TS_NONFINITE_WARNING_EMITTED = False
 OPTIMIZATION_SETTING_KEYS = frozenset(next(iter(OPTIMIZATION_PROFILES.values())).keys())
 OPTIMIZATION_THREAD_ENV_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "TORCH_NUM_THREADS")
 
@@ -70,6 +75,8 @@ class AcquisitionOptimizationSettings:
     :cvar batch_limit_high: Restart batches evaluated together for high-budget paths.
     :cvar batch_limit_low: Restart batches evaluated together for low-budget paths.
     :cvar maxiter: Maximum iterations for each local optimizer run.
+    :cvar ts_unique: Select distinct TS candidates; False uses BoTorch sampling with replacement.
+    :cvar ts_candidate_pool_size: Sobol pool size for TS; None uses the DeepOpt heuristic max(1024, 4 * batch size).
     :cvar n_fantasies: Number of fantasy models used by KG/MES-family acquisitions.
     :cvar torch_num_threads: PyTorch intra-op threads, ``"auto"``, or ``None``.
     :cvar torch_num_threads_fraction: Fraction of available CPUs used by ``"auto"``.
@@ -95,6 +102,8 @@ class AcquisitionOptimizationSettings:
     nonlinear_initial_raw_samples: Optional[int] = Defaults.nonlinear_initial_raw_samples
     nonlinear_initial_max_tries: int = Defaults.nonlinear_initial_max_tries
     nonlinear_optimization_retries: int = Defaults.nonlinear_optimization_retries
+    ts_candidate_pool_size: Optional[int] = Defaults.ts_candidate_pool_size
+    ts_unique: bool = Defaults.ts_unique
 
 
 @dataclass(frozen=True)
@@ -1415,6 +1424,114 @@ class DeepoptBaseModel(ABC):
         print(f"{acq_value = }")
         return candidates, acq_value
 
+    def _validate_ts_configuration(self, q: int, **options: Any) -> None:
+        if self.config_settings.get_setting("model_type") != "GP":
+            raise ValueError("TS supports only GP models.")
+        if self.multi_fidelity or self.num_fidelities != 1:
+            raise ValueError("TS supports only single-fidelity optimization.")
+        if self.output_dim != 1:
+            raise ValueError("TS supports only a single objective.")
+        if isinstance(q, (bool, np.bool_)) or not isinstance(q, (int, np.integer)) or q <= 0:
+            raise ValueError("TS batch size must be a positive integer.")
+        if not torch.isfinite(self.bounds).all() or not (self.bounds[1] > self.bounds[0]).all():
+            raise ValueError("TS requires finite box bounds with strictly positive widths.")
+        for name, value in options.items():
+            if value is not None:
+                raise ValueError(f"TS does not support {name}; only unconstrained box optimization is supported.")
+
+    def _get_candidates_ts(
+        self,
+        model: Type[Model],
+        q: int,
+        settings: AcquisitionOptimizationSettings,
+        propose_best: bool = False,
+        random_seed: Optional[int] = None,
+    ) -> Tuple[torch.Tensor, None]:
+        """Sample latent GP functions over a Sobol pool, optionally allowing duplicates.
+
+        Unique selection reuses one full-pool posterior and masks earlier choices
+        in each single draw. Otherwise use BoTorch sampling with replacement.
+        No scalar acquisition value exists for TS.
+        """
+        global _TS_NONFINITE_WARNING_EMITTED
+
+        if not isinstance(model, SingleTaskGP) or isinstance(model, SingleTaskMultiFidelityGP):
+            raise ValueError("TS requires a single-fidelity SingleTaskGP model.")
+        if model.num_outputs != 1:
+            raise ValueError("TS supports only a single objective.")
+        if model.batch_shape or model.train_inputs[0].ndim != 2:
+            raise ValueError("TS does not support batched GP models.")
+        if isinstance(getattr(model, "input_transform", None), InputPerturbation):
+            raise ValueError("TS does not support risk input perturbations.")
+        seed = self.random_seed if random_seed is None else random_seed
+        if isinstance(seed, (bool, np.bool_)) or not isinstance(seed, (int, np.integer)) or not 0 <= seed < 2**32:
+            raise ValueError("TS random_seed must be an integer in [0, 2**32).")
+        seed = int(seed)
+        if not isinstance(settings.ts_unique, (bool, np.bool_)):
+            raise ValueError("optimization.ts_unique must be a boolean.")
+        pool_size = settings.ts_candidate_pool_size
+        if pool_size is None:
+            pool_size = max(1024, 4 * q)
+        elif (isinstance(pool_size, (bool, np.bool_))
+              or not isinstance(pool_size, (int, np.integer)) or pool_size <= 0):
+            raise ValueError("optimization.ts_candidate_pool_size must be null or a positive integer.")
+        if pool_size < q:
+            raise ValueError("TS candidate pool size must be at least the requested batch size.")
+        reference = model.train_inputs[0]
+        bounds = self.input_scaler.transform(self.input_scaler.bounds).to(reference)
+        pool = draw_sobol_samples(bounds=bounds, n=pool_size, q=1, seed=seed).squeeze(-2)
+        pool = torch.unique(pool, dim=0)
+        # Also check distinctness after conversion to the original input units.
+        original_pool = self.input_scaler.inverse_transform(pool)
+        if len(torch.unique(original_pool, dim=0)) != len(pool) or len(pool) < q:
+            raise ValueError("TS candidate pool has insufficient distinct candidates in model or original units.")
+        device = reference.device
+        cuda_devices = [device.index if device.index is not None else torch.cuda.current_device()] if device.type == "cuda" else []
+        # Isolate sampling from earlier RNG use and leave caller RNG states intact.
+        with torch.random.fork_rng(devices=cuda_devices), torch.no_grad(), fast_computations(covar_root_decomposition=False):
+            torch.random.default_generator.manual_seed(seed)
+            if cuda_devices:
+                torch.cuda.default_generators[cuda_devices[0]].manual_seed(seed)
+            model.eval()
+            if settings.ts_unique or propose_best:
+                posterior = model.posterior(pool, observation_noise=False)
+            selected = torch.zeros(len(pool), dtype=torch.bool, device=device)
+            indices = []
+            if propose_best:
+                best_index = posterior.mean.squeeze(-1).argmax()
+                indices.append(best_index)
+                selected[best_index] = True
+            if settings.ts_unique:
+                for _ in range(q - len(indices)):
+                    scores = posterior.rsample(sample_shape=torch.Size([1])).squeeze(0).squeeze(-1)
+                    finite = torch.isfinite(scores)
+                    if not finite.all() and not _TS_NONFINITE_WARNING_EMITTED:
+                        _TS_NONFINITE_WARNING_EMITTED = True
+                        warnings.warn(
+                            "Unique TS encountered nonfinite posterior scores; selecting finite unused "
+                            "points or uniformly sampling unused points when none have finite scores.",
+                            RuntimeWarning,
+                        )
+                    eligible = finite & ~selected
+                    if eligible.any():
+                        scores.masked_fill_(~eligible, -float("inf"))
+                        index = scores.argmax()
+                    else:
+                        unused = (~selected).nonzero(as_tuple=True)[0]
+                        index = unused[torch.randint(len(unused), (), device=device)]
+                    indices.append(index)
+                    selected[index] = True
+                    del scores
+                candidates = pool[torch.stack(indices)]
+            else:
+                candidates = pool[torch.stack(indices)] if indices else pool[:0]
+                if q > len(indices):
+                    sampled = MaxPosteriorSampling(model=model, replacement=True)(
+                        pool[~selected], num_samples=q - len(indices), observation_noise=False,
+                    )
+                    candidates = torch.cat([candidates, sampled], dim=0)
+        return candidates, None
+
     def _get_candidates_sf(
         self,
         model: Type[Model],
@@ -1425,12 +1542,13 @@ class DeepoptBaseModel(ABC):
         optimization_settings: Optional[AcquisitionOptimizationSettings] = None,
         propose_best: Optional[bool] = False,
         optimization_constraints: Optional[AcquisitionOptimizationConstraints] = None,
+        random_seed: Optional[int] = None,
     ) -> Tuple[Any, Any]:
         """
         Generate scaled candidates for a single-fidelity run.
 
         :param model: The model loaded by ``load_model``.
-        :param acq_method: ``EI``, ``NEI``, ``MaxValEntropy``, or ``KG``.
+        :param acq_method: ``EI``, ``NEI``, ``MaxValEntropy``, ``KG``, or ``TS``.
         :param q: Number of candidates to generate.
         :param risk_objective: Optional BoTorch VaR/CVaR objective applied to posterior samples.
         :param risk_n_deltas: Number of input perturbations used by the risk objective.
@@ -1439,6 +1557,10 @@ class DeepoptBaseModel(ABC):
         :param optimization_constraints: Optional linear/nonlinear optimization constraints.
         :returns: ``(candidates, acq_value)`` in scaled model coordinates.
         """
+        if acq_method == "TS":
+            return self._get_candidates_ts(
+                model, q, self._resolve_optimization_settings(optimization_settings), propose_best, random_seed,
+            )
         settings = self._resolve_optimization_settings(optimization_settings)
         n_fantasies = settings.n_fantasies
         bounds = torch.tensor(self.input_dim * [[0, 1]],dtype=torch.float,device=self.device).T
@@ -1544,18 +1666,22 @@ class DeepoptBaseModel(ABC):
         optimization_settings: Optional[AcquisitionOptimizationSettings] = None,
         propose_best: Optional[bool] = False,
         optimization_constraints: Optional[AcquisitionOptimizationConstraints] = None,
+        random_seed: Optional[int] = None,
     ) -> Tuple[Any, Any]:
         """
         Generate scaled candidate tensors with the requested acquisition method.
 
-        Single-fidelity runs support ``EI``, ``NEI``, ``KG``, and ``MaxValEntropy``.
+        Single-fidelity runs support ``EI``, ``NEI``, ``KG``, ``MaxValEntropy``, and ``TS``.
         Multi-fidelity CLI runs support ``KG`` and ``MaxValEntropy``; ``GIBBON`` is
         available through the Python API entropy path. Candidate tensors returned
         from this method are still in model coordinates; ``optimize`` converts them
         back to original units before saving. Risk objectives may be used with EI,
         NEI, and KG, but not MaxValEntropy. ``propose_best=True`` reserves the first
         candidate for the current posterior maximizer and acquires the remaining
-        ``q - 1`` points with ``acq_method``.
+        ``q - 1`` points with ``acq_method``. For TS, the posterior-mean maximum
+        is selected on the same Sobol pool and removed before sampling the rest.
+        TS supports only single-objective, single-fidelity GP models with box
+        bounds, and returns ``None`` for ``acq_value``.
 
         :param model: The model loaded by ``load_model``.
         :param acq_method: Acquisition method name.
@@ -1565,10 +1691,19 @@ class DeepoptBaseModel(ABC):
         :param fidelity_cost: Cost weights indexed by rounded fidelity for multi-fidelity runs.
         :param optimization_settings: Resolved or explicit acquisition optimizer settings.
         :param propose_best: Whether to prepend the current posterior maximizer.
-        :param optimization_constraints: Optional linear/nonlinear optimization constraints.
+        :param optimization_constraints: Optional linear/nonlinear optimization constraints; unsupported for TS.
+        :param random_seed: TS-only sampling seed override; defaults to the wrapper seed.
         :returns: ``(candidates, acq_value)`` in scaled model coordinates.
         """
 
+        if acq_method == "TS":
+            self._validate_ts_configuration(
+                q, risk_objective=risk_objective, risk_n_deltas=risk_n_deltas,
+                optimization_constraints=optimization_constraints, fidelity_cost=fidelity_cost,
+            )
+        elif random_seed is not None:
+            raise ValueError("The per-call random_seed argument is currently supported only for TS.")
+        optimization_settings = self._resolve_optimization_settings(optimization_settings)
         current_max = self.full_train_Y[self.full_train_X[:,-1]==(self.num_fidelities-1)].max(
             ) if self.multi_fidelity else self.full_train_Y.max()
         print(f"Number of simulations: {len(self.full_train_X)}. Current max: {current_max.item():.5f}")
@@ -1600,6 +1735,7 @@ class DeepoptBaseModel(ABC):
                 optimization_settings=optimization_settings,
                 propose_best=propose_best,
                 optimization_constraints=optimization_constraints,
+                random_seed=random_seed,
             )
         return candidates, acq_value
 
@@ -1609,7 +1745,7 @@ class DeepoptBaseModel(ABC):
         learner_file: str,
         acq_method: str,
         num_candidates: int = Defaults.num_candidates,
-        fidelity_cost: np.ndarray = torch.tensor(json.loads(Defaults.fidelity_cost),dtype=torch.float),
+        fidelity_cost: np.ndarray = _DEFAULT_FIDELITY_COST,
         risk_measure: str = None,
         risk_level: float = None,
         risk_n_deltas: int = None,
@@ -1627,6 +1763,7 @@ class DeepoptBaseModel(ABC):
         nonlinear_initial_raw_samples: Optional[int] = None,
         nonlinear_initial_max_tries: Optional[int] = None,
         nonlinear_optimization_retries: Optional[int] = None,
+        random_seed: Optional[int] = None,
     ) -> None:
         """
         Propose candidates from a trained checkpoint and save them as a NumPy array.
@@ -1644,15 +1781,16 @@ class DeepoptBaseModel(ABC):
 
         :param outfile: File path for the saved candidate ``.npy`` array.
         :param learner_file: Checkpoint file produced by ``learn``.
-        :param acq_method: Single-fidelity options are ``KG``, ``MaxValEntropy``, ``EI``, or ``NEI``;
+        :param acq_method: Single-fidelity options are ``KG``, ``MaxValEntropy``, ``EI``, ``NEI``, or ``TS``;
             multi-fidelity options are ``KG`` or ``MaxValEntropy``.
         :param num_candidates: Number of candidates to propose.
-        :param fidelity_cost: Cost weights for each fidelity.
+        :param fidelity_cost: Cost weights for each fidelity; TS has no default cost.
         :param risk_measure: Optional ``'CVaR'`` or ``'VaR'`` risk measure.
         :param risk_level: Risk alpha level between 0 and 1.
         :param risk_n_deltas: Number of input perturbations for the risk objective.
         :param x_stddev: Input standard deviations in original units.
-        :param propose_best: Whether to prepend the current posterior maximizer.
+        :param propose_best: Whether to prepend the current posterior maximizer; TS uses its Sobol pool.
+        :param random_seed: TS-only sampling seed override for successive BO iterations.
         :param integer_fidelities: If ``True``, save the fidelity column as integers using object dtype.
         :param optimization_settings: Optional explicit acquisition optimizer settings.
         :param optimization_constraints: Optional grouped optimization constraints.
@@ -1666,6 +1804,13 @@ class DeepoptBaseModel(ABC):
         :param nonlinear_initial_max_tries: Maximum attempts to find nonlinear-feasible starts; defaults to config.
         :param nonlinear_optimization_retries: Additional retries after nonlinear optimizer failure warnings; defaults to config.
         """
+        if acq_method == "TS":
+            if fidelity_cost is _DEFAULT_FIDELITY_COST:
+                fidelity_cost = None
+            if any(value is not None for value in (risk_measure, risk_level, risk_n_deltas, x_stddev)):
+                raise ValueError("TS does not support risk measures or input perturbations.")
+        elif random_seed is not None:
+            raise ValueError("The per-call random_seed argument is currently supported only for TS.")
         optimization_settings = self._resolve_optimization_settings(optimization_settings)
         optimization_constraints = self._normalize_optimization_constraints(
             optimization_constraints=optimization_constraints,
@@ -1687,7 +1832,7 @@ class DeepoptBaseModel(ABC):
             Outfile: {outfile}
             Config File: {self.config_settings.config_file}
             Learner File: {learner_file}
-            Random Seed: {self.random_seed}
+            Random Seed: {self.random_seed if random_seed is None else random_seed}
             Bounds: {self.bounds}
             Acq Method: {acq_method}
             Model Type: {self.config_settings.get_setting("model_type")}
@@ -1725,8 +1870,11 @@ class DeepoptBaseModel(ABC):
             optimization_settings=optimization_settings,
             propose_best=propose_best,
             optimization_constraints=optimization_constraints,
+            **({"random_seed": random_seed} if random_seed is not None else {}),
         )
-        if self.multi_fidelity:
+        if acq_method == "TS":
+            candidates = self.input_scaler.inverse_transform(candidates)
+        elif self.multi_fidelity:
             candidates[:, :-1] = candidates[:, :-1] * (self.bounds[1, :-1] - self.bounds[0, :-1]) + self.bounds[0, :-1]
             candidates[:, -1] = candidates[:, -1].round()
         else:
@@ -2249,3 +2397,4 @@ class NNEnsembleModel(DeepoptBaseModel):
         dir_name = dirname(learner_file)
         model.load_ckpt(dir_name, file_name)
         return model
+
