@@ -16,6 +16,15 @@ from click.core import iter_params_for_processing
 from deepopt.configuration import ConfigSettings
 from deepopt.defaults import Defaults
 
+try:
+    # Click >= 8.3 stores unprovided parameter values as an ``UNSET`` sentinel
+    # during parsing and converts them to ``None`` at the end of
+    # ``Command.parse_args``. ``DeepoptCommand`` overrides ``parse_args`` and must
+    # do the same conversion.
+    from click._utils import UNSET as _CLICK_UNSET
+except ImportError:  # Click < 8.3: no sentinel; this placeholder never matches.
+    _CLICK_UNSET = object()
+
 
 def _parse_linear_constraints(value: Union[str, None], option_name: str) -> Union[List[Tuple[List[int], List[float], float]], None]:
     """
@@ -164,6 +173,11 @@ class DeepoptCommand(click.Command):
         for param in iter_params_for_processing(param_order, self.get_params(ctx)):
             value, args = param.handle_parse_result(ctx, opts, args)
 
+        # Mirror Click >= 8.3: never expose the UNSET sentinel to the command callback.
+        for name, value in ctx.params.items():
+            if value is _CLICK_UNSET:
+                ctx.params[name] = None
+
         if args and not ctx.allow_extra_args and not ctx.resilient_parsing:
             ctx.fail(
                 ngettext(
@@ -210,9 +224,12 @@ class ConditionalOption(click.Option):
         """
         value, args = super().handle_parse_result(ctx, opts, args)
         is_conditional_opt_used = self.name in opts
-        is_dependency_used = bool(ctx.params.get(self.depends_on, None))
+        dependency_value = ctx.params.get(self.depends_on, None)
+        if dependency_value is _CLICK_UNSET:
+            dependency_value = None
+        is_dependency_used = bool(dependency_value)
         if is_dependency_used and self.equal_to is not None:
-            is_dependency_used = ctx.params.get(self.depends_on) == self.equal_to
+            is_dependency_used = dependency_value == self.equal_to
 
         if is_conditional_opt_used and not is_dependency_used:
             equal_to_str = self.equal_to if self.equal_to is not None else "not None"
