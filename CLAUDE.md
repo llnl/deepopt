@@ -73,7 +73,7 @@ Important test files:
 
 - `tests/test_configuration.py`
   - Config/default behavior.
-  - Explicit regression for current `NNENSEMBLE_CONFIG` keys, including the misspelled `droupout_prob` key.
+  - Explicit full-dict regressions for `NNENSEMBLE_CONFIG` and `DELUQ_CONFIG`, plus legacy `droupout_prob` user-config aliasing.
   - Explicit regression that JSON config loading currently raises `TypeError` because `configuration.py` passes a file object to `json.loads`. If fixing JSON config loading, update this test to expected-success.
 - `tests/test_cli.py`
   - CLI help, `get_deepopt_model`, conditional options, JSON CLI argument parsing.
@@ -111,7 +111,7 @@ Preserve these unless intentionally breaking compatibility:
 - Single-fidelity data are normalized using provided `bounds`.
 - Multi-fidelity mode treats the last input column as fidelity, rounds it after normalization, and sets `target_fidelities` to the highest fidelity index.
 - `Defaults` values are part of the public behavior and covered by tests.
-- `NNENSEMBLE_CONFIG` currently contains `droupout_prob` rather than `dropout_prob`; this historical spelling is captured as current behavior, and `ConfigSettings` maps it to `dropout_prob` for runtime use.
+- Since v1.3.0, `NNENSEMBLE_CONFIG` uses `dropout_prob` (no longer the historical misspelled `droupout_prob`). `ConfigSettings` still maps a user-supplied `droupout_prob` to `dropout_prob` before filling defaults; an explicit `dropout_prob` wins. `extrapolation_a1/a2`, `cutmix`, `se`, `positive_output` are carried in the nnEnsemble defaults but not read by code.
 - NN checkpoint dictionaries contain keys like `epoch`, `state_dict`, `B`, and `opt_state_dict`, plus scaler state and optional `deepopt_checkpoint` metadata in modern checkpoints.
 - Multi-fidelity candidate saving with `integer_fidelities=True` currently produces an object dtype array by concatenating float columns with an integer fidelity column.
 

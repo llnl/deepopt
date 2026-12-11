@@ -141,15 +141,77 @@ def test_tabpfn_default_keys_regression():
 
 
 def test_nnensemble_default_keys_regression():
-    # Preserve the current public configuration contract, including key spelling.
-    assert NNENSEMBLE_CONFIG["n_estimators"] == 100
-    assert NNENSEMBLE_CONFIG["ff"] is True
-    assert NNENSEMBLE_CONFIG["droupout_prob"] == 0.2
-    assert "dropout_prob" not in NNENSEMBLE_CONFIG
+    # Preserve the current public nnEnsemble configuration contract.
+    assert NNENSEMBLE_CONFIG == {
+        "n_estimators": 10,
+        "ff": False,
+        "activation": "relu",
+        "w0": 30,
+        "n_layers": 4,
+        "hidden_dim": 128,
+        "mapping_size": 128,
+        "dropout": False,
+        "dropout_prob": 0.5,
+        "activation_first": True,
+        "learning_rate": 0.001,
+        "n_epochs": 300,
+        "batch_size": 128,
+        "dist": "uniform",
+        "opt_type": "Adam",
+        "variance": 0.0015625,
+        "extrapolation_a1": 0.05,
+        "extrapolation_a2": 0.95,
+        "batchnorm": False,
+        "weight_decay": 0,
+        "cutmix": False,
+        "se": False,
+        "positive_output": False,
+    }
+    assert "droupout_prob" not in NNENSEMBLE_CONFIG
 
 
-def test_nnensemble_config_exposes_dropout_prob_compatibility_key():
+def test_deluq_default_keys_regression():
+    assert DELUQ_CONFIG == {
+        "ff": True,
+        "dist": "uniform",
+        "mapping_size": 128,
+        "n_layers": 4,
+        "hidden_dim": 128,
+        "activation": "relu",
+        "dropout": True,
+        "dropout_prob": 0.2,
+        "batchnorm": False,
+        "w0": 30,
+        "activation_first": True,
+        "opt_type": "Adam",
+        "learning_rate": 0.001,
+        "weight_decay": 0,
+        "n_epochs": 1000,
+        "batch_size": 1000,
+        "variance": 0.001,
+    }
+
+
+def test_nnensemble_config_default_dropout_prob():
     settings = ConfigSettings("nnEnsemble")
 
-    assert settings.get_setting("droupout_prob") == 0.2
-    assert settings.get_setting("dropout_prob") == 0.2
+    assert settings.get_setting("dropout_prob") == 0.5
+    assert "droupout_prob" not in settings
+
+
+def test_nnensemble_config_accepts_legacy_droupout_prob_key(tmp_path):
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text("droupout_prob: 0.1\n")
+
+    settings = ConfigSettings("nnEnsemble", config_file=str(config_file))
+
+    assert settings.get_setting("dropout_prob") == 0.1
+
+
+def test_nnensemble_config_dropout_prob_wins_over_legacy_key(tmp_path):
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text("droupout_prob: 0.1\ndropout_prob: 0.3\n")
+
+    settings = ConfigSettings("nnEnsemble", config_file=str(config_file))
+
+    assert settings.get_setting("dropout_prob") == 0.3

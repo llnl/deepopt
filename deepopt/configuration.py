@@ -68,15 +68,15 @@ class ConfigSettings:
         Ensure all required configuration values are set. If they're not,
         set them to their default values.
         """
+        if "droupout_prob" in self.config_settings and "dropout_prob" not in self.config_settings:
+            # Honor the historical misspelled key from user configs before defaults fill dropout_prob.
+            self.config_settings["dropout_prob"] = self.config_settings["droupout_prob"]
         for required_config_key, default_config_val in self.default_config.items():
             # If this raises a KeyError it means the key isn't in the current config_settings
             try:
                 self.config_settings[required_config_key]
             except KeyError:
                 self.config_settings[required_config_key] = default_config_val
-        if "droupout_prob" in self.config_settings and "dropout_prob" not in self.config_settings:
-            # Preserve the historical default key while exposing the spelling model code reads.
-            self.config_settings["dropout_prob"] = self.config_settings["droupout_prob"]
 
     def load_config(self):
         """
