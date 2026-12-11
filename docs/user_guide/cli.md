@@ -42,13 +42,14 @@ Core options:
 | ------ | ------- |
 | `-l`, `--learner-file` | Checkpoint produced by `deepopt learn`. |
 | `-o`, `--outfile` | NumPy `.npy` file to write proposed candidates into. |
-| `-a`, `--acq-method` | Acquisition method: `EI`, `NEI`, `KG`, or `MaxValEntropy`. `TabPFN` does not currently support `KG`, and its `MaxValEntropy` path supports only one candidate at a time. |
+| `-a`, `--acq-method` | Acquisition method: `EI`, `NEI`, `KG`, `MaxValEntropy`, or `TS` (batch Thompson sampling). `TabPFN` does not currently support `KG` or `TS`, and its `MaxValEntropy` path supports only one candidate at a time. `TS` is single-fidelity only. |
 | `-q`, `--num-candidates` | Number of candidates to propose. |
 | `-c`, `--config-file` | Optional optimize-time config overrides. |
-| `-r`, `--random-seed` | Random seed for candidate generation when using legacy checkpoints. |
+| `-r`, `--random-seed` | Random seed for candidate generation when using legacy checkpoints. With `-a TS` it also seeds the Sobol pool and posterior draws for self-describing checkpoints. |
 | `-d`, `--device` | `auto`, `cpu`, `gpu`, or `cuda`. |
 | `-v`, `--verbose` | Print model evaluation and fantasy-training details. |
 | `--propose-best` | Use the first candidate for the current surrogate posterior maximizer. |
+| `--ts-candidate-pool-size` | `TS` only: Sobol pool size (defaults to `optimization.ts_candidate_pool_size`, or `max(1024, 4 * q)`). See [batch TS](candidate_generation.md#batch-thompson-sampling). |
 
 Legacy checkpoints without `deepopt_checkpoint` metadata still require the original training data, bounds, and model type:
 
@@ -81,7 +82,7 @@ See [Configuration Settings](configuration.md#optimization-settings) for optimiz
 
 ## Multi-fidelity optimization
 
-Multi-fidelity data use the last input column as an integer fidelity index from `0` to `num_fidelities - 1`. Multi-fidelity candidate generation supports `KG` and `MaxValEntropy`.
+Multi-fidelity data use the last input column as an integer fidelity index from `0` to `num_fidelities - 1`. Multi-fidelity candidate generation supports `KG` and `MaxValEntropy`; `TS` is rejected for multi-fidelity models.
 
 ```bash
 deepopt learn \
@@ -109,7 +110,7 @@ DeepOpt rounds the candidate fidelity column before indexing `--fidelity-cost`.
 
 ## Risk-aware optimization
 
-Risk measures are supported with `EI`, `NEI`, and `KG`. `MaxValEntropy` does not currently support risk measures.
+Risk measures are supported with `EI`, `NEI`, and `KG`. `MaxValEntropy` and `TS` do not currently support risk measures.
 
 ```bash
 deepopt optimize \

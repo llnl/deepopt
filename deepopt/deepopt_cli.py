@@ -14,7 +14,7 @@ import numpy as np
 from click.core import iter_params_for_processing
 
 from deepopt.configuration import ConfigSettings
-from deepopt.defaults import Defaults
+from deepopt.defaults import TS_SUPPORTED_MODEL_TYPES, Defaults
 
 try:
     # Click >= 8.3 stores unprovided parameter values as an ``UNSET`` sentinel
@@ -391,7 +391,7 @@ def learn(
               The acquisition function.
               [NOTE: Some acquisition functions only work with a specific fidelity.]
               \b
-              Single    - [KG|MaxValEntropy|EI|NEI|TS] (TS: GP, box bounds only)
+              Single    - [KG|MaxValEntropy|EI|NEI|TS] (TS: GP/delUQ/nnEnsemble, box bounds only)
               Multi     - [KG|MaxValEntropy]
               """,
     type=click.Choice(["EI", "NEI", "KG", "MaxValEntropy", "TS"]),
@@ -615,6 +615,16 @@ def optimize(
                     optimize_config_settings.get_setting("optimization"),
                 )
 
+    if acq_method == "TS":
+        # Reject unsupported TS combinations before parsing risk/fidelity options.
+        ts_model_type = model.config_settings.get_setting("model_type")
+        if ts_model_type not in TS_SUPPORTED_MODEL_TYPES:
+            raise click.UsageError(f"TS supports only GP, delUQ, and nnEnsemble models (got {ts_model_type}).")
+        if model.multi_fidelity:
+            raise click.UsageError(
+                "TS supports only single-fidelity optimization; use KG or MaxValEntropy for multi-fidelity."
+            )
+
     if ts_candidate_pool_size is not None:
         optimization_config = dict(model.config_settings.config_settings.get("optimization") or {})
         optimization_config["ts_candidate_pool_size"] = ts_candidate_pool_size
@@ -683,4 +693,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

@@ -91,6 +91,9 @@ Important test files:
 - `tests/test_acquisition.py`
   - Acquisition API import/signature compatibility.
   - Skips if BO deps unavailable.
+- `tests/test_thompson_sampling.py`
+  - Batch TS selection/seeding/pool behavior (GP), NN surrogate TS (nnEnsemble/delUQ built without Ray),
+    multi-fidelity and unsupported-model rejection (API and CLI), CLI/Python consistency.
 
 When adding features, prefer adding/adjusting focused tests in these files rather than starting with broad repo exploration.
 
@@ -100,6 +103,8 @@ Preserve these unless intentionally breaking compatibility:
 
 - Model type strings are exact and user-facing: `"GP"`, `"delUQ"`, `"nnEnsemble"`.
 - CLI command names: `learn`, `optimize`.
+- `TS` (batch Thompson sampling) is allowed only for `TS_SUPPORTED_MODEL_TYPES` (`GP`, `delUQ`, `nnEnsemble`, in `defaults.py`) and only single-fidelity; both `optimize` (API) and the CLI reject other combinations before loading the checkpoint. TS returns `None` for `acq_value`.
+- The per-call `random_seed` argument of `optimize`/`get_candidates` is TS-only (other methods raise); the CLI forwards `--random-seed` only for TS. `optimization.ts_unique`/`ts_candidate_pool_size` are profile keys, so old configs without them still resolve.
 - CLI bounds and list-like numeric inputs are JSON strings parsed with `json.loads`, e.g. `"[[0, 1], [0, 1]]"` and `"[1, 10]"`.
 - `.npz` training files are expected to contain keys `X` and `y`.
 - `DeepoptBaseModel.__post_init__` reshapes 1-D `y` to `N x 1`.

@@ -40,7 +40,7 @@ from torch.utils.data import DataLoader, SubsetRandomSampler, TensorDataset
 
 from deepopt.acquisition import qMaxValueEntropy, qMultiFidelityLowerBoundMaxValueEntropy, qMultiFidelityMaxValueEntropy
 from deepopt.configuration import ConfigSettings
-from deepopt.defaults import Defaults, OPTIMIZATION_PROFILES
+from deepopt.defaults import Defaults, OPTIMIZATION_PROFILES, TS_SUPPORTED_MODEL_TYPES
 from deepopt.deltaenc import DeltaEnc
 from deepopt.input_scaling import InputScaler, reject_deprecated_original_scale
 from deepopt.nn_ensemble import NNEnsemble
@@ -55,6 +55,8 @@ _DEFAULT_FIDELITY_COST = torch.tensor(json.loads(Defaults.fidelity_cost), dtype=
 DEEPOPT_CHECKPOINT_KEY = "deepopt_checkpoint"
 DEEPOPT_CHECKPOINT_SCHEMA_VERSION = 1
 _TS_NONFINITE_WARNING_EMITTED = False
+_TS_MODEL_TYPE_ERROR = "TS supports only GP, delUQ, and nnEnsemble models."
+_TS_MULTI_FIDELITY_ERROR = "TS supports only single-fidelity optimization; use KG or MaxValEntropy for multi-fidelity."
 OPTIMIZATION_SETTING_KEYS = frozenset(next(iter(OPTIMIZATION_PROFILES.values())).keys())
 OPTIMIZATION_THREAD_ENV_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "TORCH_NUM_THREADS")
 
@@ -1425,10 +1427,10 @@ class DeepoptBaseModel(ABC):
         return candidates, acq_value
 
     def _validate_ts_configuration(self, q: int, **options: Any) -> None:
-        if self.config_settings.get_setting("model_type") != "GP":
-            raise ValueError("TS supports only GP models.")
+        if self.config_settings.get_setting("model_type") not in TS_SUPPORTED_MODEL_TYPES:
+            raise ValueError(_TS_MODEL_TYPE_ERROR)
         if self.multi_fidelity or self.num_fidelities != 1:
-            raise ValueError("TS supports only single-fidelity optimization.")
+            raise ValueError(_TS_MULTI_FIDELITY_ERROR)
         if self.output_dim != 1:
             raise ValueError("TS supports only a single objective.")
         if isinstance(q, (bool, np.bool_)) or not isinstance(q, (int, np.integer)) or q <= 0:
@@ -1447,20 +1449,26 @@ class DeepoptBaseModel(ABC):
         propose_best: bool = False,
         random_seed: Optional[int] = None,
     ) -> Tuple[torch.Tensor, None]:
-        """Sample latent GP functions over a Sobol pool, optionally allowing duplicates.
+        """Sample joint posterior functions over a Sobol pool, optionally allowing duplicates.
 
+        GP draws are latent GP functions. delUQ and nnEnsemble draws come from
+        the joint Gaussian posterior their ``posterior`` method builds from
+        anchor/ensemble-member predictions (the same posterior EI/KG use).
         Unique selection reuses one full-pool posterior and masks earlier choices
         in each single draw. Otherwise use BoTorch sampling with replacement.
         No scalar acquisition value exists for TS.
         """
         global _TS_NONFINITE_WARNING_EMITTED
 
-        if not isinstance(model, SingleTaskGP) or isinstance(model, SingleTaskMultiFidelityGP):
-            raise ValueError("TS requires a single-fidelity SingleTaskGP model.")
+        is_single_task_gp = isinstance(model, SingleTaskGP) and not isinstance(model, SingleTaskMultiFidelityGP)
+        if not (is_single_task_gp or isinstance(model, (DeltaEnc, NNEnsemble))):
+            raise ValueError("TS requires a single-fidelity SingleTaskGP, DeltaEnc, or NNEnsemble model.")
+        if getattr(model, "multi_fidelity", False):
+            raise ValueError(_TS_MULTI_FIDELITY_ERROR)
         if model.num_outputs != 1:
             raise ValueError("TS supports only a single objective.")
         if model.batch_shape or model.train_inputs[0].ndim != 2:
-            raise ValueError("TS does not support batched GP models.")
+            raise ValueError("TS does not support batched models.")
         if isinstance(getattr(model, "input_transform", None), InputPerturbation):
             raise ValueError("TS does not support risk input perturbations.")
         seed = self.random_seed if random_seed is None else random_seed
@@ -1680,8 +1688,8 @@ class DeepoptBaseModel(ABC):
         candidate for the current posterior maximizer and acquires the remaining
         ``q - 1`` points with ``acq_method``. For TS, the posterior-mean maximum
         is selected on the same Sobol pool and removed before sampling the rest.
-        TS supports only single-objective, single-fidelity GP models with box
-        bounds, and returns ``None`` for ``acq_value``.
+        TS supports only single-objective, single-fidelity GP, delUQ, and
+        nnEnsemble models with box bounds, and returns ``None`` for ``acq_value``.
 
         :param model: The model loaded by ``load_model``.
         :param acq_method: Acquisition method name.
@@ -1805,6 +1813,11 @@ class DeepoptBaseModel(ABC):
         :param nonlinear_optimization_retries: Additional retries after nonlinear optimizer failure warnings; defaults to config.
         """
         if acq_method == "TS":
+            # Fail before loading the checkpoint for unsupported surrogates/fidelity modes.
+            if self.config_settings.get_setting("model_type") not in TS_SUPPORTED_MODEL_TYPES:
+                raise ValueError(_TS_MODEL_TYPE_ERROR)
+            if self.multi_fidelity:
+                raise ValueError(_TS_MULTI_FIDELITY_ERROR)
             if fidelity_cost is _DEFAULT_FIDELITY_COST:
                 fidelity_cost = None
             if any(value is not None for value in (risk_measure, risk_level, risk_n_deltas, x_stddev)):
@@ -2397,4 +2410,3 @@ class NNEnsembleModel(DeepoptBaseModel):
         dir_name = dirname(learner_file)
         model.load_ckpt(dir_name, file_name)
         return model
-

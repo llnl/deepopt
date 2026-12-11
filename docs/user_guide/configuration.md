@@ -124,4 +124,3 @@ See [Candidate Generation](candidate_generation.md#nonlinear-constraints) for no
 Budget settings, restart counts, batch limits, `maxiter`, `n_fantasies`, `nonlinear_initial_raw_samples`, and `nonlinear_initial_max_tries` must be positive integers when provided. `nonlinear_initial_raw_samples` may also be `null`. `nonlinear_optimization_retries` must be a non-negative integer. `torch_num_threads` may be `auto`, `null`, or a positive integer. `torch_num_threads_fraction` must be in `(0, 1]`. Unknown keys under `optimization:` raise an error.
 
 For acquisition constraints, risk-aware candidate generation, and `propose_best`, see [Candidate Generation](candidate_generation.md).
-

@@ -12,20 +12,29 @@ Single-fidelity optimization supports:
 - `NEI` — Noisy Expected Improvement
 - `KG` — Knowledge Gradient
 - `MaxValEntropy` — Max-value entropy search
-- `TS` — Batch Thompson sampling (single-objective GP, box bounds only)
+- `TS` — Batch Thompson sampling (single-objective GP, delUQ, or nnEnsemble; box bounds only)
 
 Multi-fidelity optimization supports:
 
 - `KG`
 - `MaxValEntropy`
 
+`TS` is not available for multi-fidelity models; requesting it raises an error
+before the checkpoint is loaded.
+
 `KG` and entropy-style acquisition functions are more expensive, so DeepOpt uses the lower-budget settings from the resolved optimization profile for those paths. See [Configuration Settings](configuration.md#optimization-settings) for profile and budget settings.
 
 ## Batch Thompson sampling
 
 TS generates a scrambled Sobol pool in model input coordinates and samples joint
-latent GP functions with `observation_noise=False`, bypassing gradient acquisition
-optimization. DeepOpt retains its maximization convention, checkpoint loading,
+functions from the surrogate posterior with `observation_noise=False`, bypassing
+gradient acquisition optimization. For `GP` these are latent GP functions. For
+`nnEnsemble` and `delUQ`, DeepOpt samples the same joint Gaussian posterior used
+by EI/KG: its mean and covariance over the pool come from the ensemble members
+(`nnEnsemble`) or from randomly sampled training anchors (`delUQ`). That
+covariance has rank at most `n_estimators - 1` (or the anchor count minus one)
+plus a small diagonal jitter, so draws vary mostly along the directions the
+ensemble disagrees on. DeepOpt retains its maximization convention, checkpoint loading,
 scaling, device handling, and original-unit NumPy candidate saving.
 
 `optimization.ts_unique` defaults to `true`: DeepOpt builds one posterior over
@@ -86,9 +95,11 @@ modes. All batch points are distinct only with `ts_unique: true`; previous
 training observations are not explicitly excluded. `get_candidates` returns model
 coordinates and `None` for the acquisition value; `optimize` saves `(q, input_dim)` in original units.
 
-This path supports single-objective, single-fidelity, unbatched GP models with
-finite box bounds of positive width. Non-GP models, risk measures, constraints,
-and subspace optimization are unsupported. The CLI retains its existing
+This path supports single-objective, single-fidelity, unbatched `GP`, `delUQ`,
+and `nnEnsemble` models with finite box bounds of positive width. `TabPFN`,
+multi-fidelity models, risk measures, constraints, and subspace optimization are
+unsupported. Unsupported surrogate types and multi-fidelity checkpoints are
+rejected before the model is loaded. The CLI retains its existing
 conditional-option and single-fidelity fidelity-option behavior: irrelevant
 options may be ignored before model validation. Local optimizer restart, raw
 sample, and fantasy budgets apply to other acquisition methods; TS uses pool and
@@ -227,4 +238,3 @@ deepopt optimize \
 ```
 
 In multi-fidelity optimization, the posterior maximizer is found at the target/highest fidelity and the fidelity column is appended before candidates are saved in original input units.
-

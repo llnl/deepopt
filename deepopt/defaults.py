@@ -50,6 +50,9 @@ TABPFN_CONFIG = {
     "max_tokens_per_forward": 3000,
 }
 
+# Surrogates with joint (full-covariance) Gaussian posteriors usable for batch Thompson sampling (TS).
+TS_SUPPORTED_MODEL_TYPES = ("GP", "delUQ", "nnEnsemble")
+
 # Acquisition optimization profiles used by ConfigSettings['optimization'].
 OPTIMIZATION_PROFILES = {
     "balanced": {
@@ -172,4 +175,3 @@ class Defaults:
     nonlinear_initial_raw_samples = None
     nonlinear_initial_max_tries: int = 5
     nonlinear_optimization_retries: int = 1
-

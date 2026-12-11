@@ -1,5 +1,5 @@
 # Acquisition functions
-Single-fidelity optimization supports Expected Improvement (EI), Noisy Expected Improvement (NEI), Knowledge Gradient (KG), Max Value Entropy (MaxValEntropy), and batch Thompson sampling (TS, GP only). KG and Max Value Entropy are also available for multi-fidelity optimization. Risk measures, including Value-at-Risk (VaR) and Conditional Value-at-Risk (CVaR), are supported with EI, NEI, and KG; MaxValEntropy and TS do not support risk measures. These acquisition functions are built around the associated [BoTorch acquisition functions](https://botorch.org/api/acquisition.html#acquisitionfunction): qExpectedImprovement, qNoisyExpectedImprovement, qKnowledgeGradient, and qMaxValueEntropy. We briefly describe the strengths and weaknesses of each acquisition.
+Single-fidelity optimization supports Expected Improvement (EI), Noisy Expected Improvement (NEI), Knowledge Gradient (KG), Max Value Entropy (MaxValEntropy), and batch Thompson sampling (TS; GP, delUQ, and nnEnsemble surrogates). KG and Max Value Entropy are also available for multi-fidelity optimization; TS is single-fidelity only and is rejected for multi-fidelity models. Risk measures, including Value-at-Risk (VaR) and Conditional Value-at-Risk (CVaR), are supported with EI, NEI, and KG; MaxValEntropy and TS do not support risk measures. These acquisition functions are built around the associated [BoTorch acquisition functions](https://botorch.org/api/acquisition.html#acquisitionfunction): qExpectedImprovement, qNoisyExpectedImprovement, qKnowledgeGradient, and qMaxValueEntropy. We briefly describe the strengths and weaknesses of each acquisition.
 
 ## EI
 This is one of the simplest acquisition functions for Bayesian optimization. It selects points that optimize improvement over the best function value found thus far (weighted by the probability of achieving such improvement). The interpretation is straightforward, but EI tends to favor exploitation over exploration and can get stuck near local optima.
@@ -15,8 +15,10 @@ Max Value Entropy selects points to minimize its uncertainty about the optimal v
 
 ## TS
 
-TS uses a Sobol candidate pool and joint latent GP draws, without observation
-noise or gradient acquisition optimization. By default, `optimization.ts_unique`
+TS uses a Sobol candidate pool and joint draws from the surrogate posterior
+(latent GP functions for `GP`; the joint Gaussian posterior built from ensemble
+members or delta-UQ anchors for `nnEnsemble`/`delUQ`), without observation
+noise or gradient acquisition optimization. TS is single-fidelity only. By default, `optimization.ts_unique`
 is `true`: each draw selects its maximum excluding earlier choices. Setting it
 to `false` calls BoTorch's `MaxPosteriorSampling(model, replacement=True)` directly
 and can return duplicates. See [batch TS](candidate_generation.md#batch-thompson-sampling)
@@ -26,8 +28,9 @@ for the pool heuristic, config options, seeding, and limitations.
 
 | Feature | EI | NEI | KG | MaxValEntropy | TS |
 | ------- | -- | --- | -- | ------------- | -- |
-| Single-fidelity optimization | Yes | Yes | Yes | Yes | GP only |
+| Single-fidelity optimization | Yes | Yes | Yes | Yes | Yes |
 | Multi-fidelity optimization | No | No | Yes | Yes | No |
+| Surrogates | All | All | All except TabPFN | All (TabPFN: `q=1`) | GP, delUQ, nnEnsemble |
 | VaR/CVaR risk measures | Yes | Yes | Yes | No | No |
 | Linear constraints | Yes | Yes | Yes | Yes, with candidate-set filtering | No |
 | Nonlinear constraints | Yes | Yes | No | Single-fidelity only | No |

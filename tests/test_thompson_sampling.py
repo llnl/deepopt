@@ -297,8 +297,8 @@ def test_ts_rejects_duplicate_pool_and_unsupported_configurations(ts_wrapper, ts
             with pytest.raises(ValueError, match=message):
                 ts_wrapper.get_candidates(ts_model, "TS", 2)
     with monkeypatch.context() as patch:
-        patch.setitem(ts_wrapper.config_settings.config_settings, "model_type", "nnEnsemble")
-        with pytest.raises(ValueError, match="only GP"):
+        patch.setitem(ts_wrapper.config_settings.config_settings, "model_type", "TabPFN")
+        with pytest.raises(ValueError, match="GP, delUQ, and nnEnsemble"):
             ts_wrapper.get_candidates(ts_model, "TS", 2)
     monkeypatch.setattr(models, "draw_sobol_samples", lambda **kwargs: torch.zeros(16, 1, 2))
     with pytest.raises(ValueError, match="distinct"):
@@ -413,3 +413,149 @@ def test_ts_cli_preprocessing(monkeypatch, tmp_path, risk_args, expected):
     assert captured["fidelity_cost"] is None and captured["integer_fidelities"] is False
     assert captured["random_seed"] == 37
     assert model.config_settings.get_setting("optimization")["ts_candidate_pool_size"] == 32
+
+
+def _nn_ts_wrapper(model_type, data_file, tmp_path, nn_config):
+    """Build a tiny NN wrapper plus a self-describing checkpoint without Ray or real training."""
+    from deepopt.configuration import ConfigSettings
+    from deepopt.deltaenc import DeltaEnc
+    from deepopt.models import DelUQModel, NNEnsembleModel
+    from deepopt.surrogate_utils import MLP, create_optimizer
+
+    config = ConfigSettings(model_type)
+    config.config_settings.update(nn_config)
+    config.set_setting("optimization", {"ts_candidate_pool_size": 16})
+    wrapper_cls = NNEnsembleModel if model_type == "nnEnsemble" else DelUQModel
+    wrapper = wrapper_cls(data_file=str(data_file), bounds=[[0., 0.], [2., 4.]],
+                          config_settings=config, device="cpu", random_seed=17)
+    checkpoint = tmp_path / f"{model_type}.ckpt"
+    torch.manual_seed(0)
+    if model_type == "nnEnsemble":
+        wrapper.train(str(checkpoint))  # n_epochs=0: no fitting
+    else:
+        network = MLP(config=config, unc_type="deltaenc", input_dim=2, output_dim=1, device="cpu")
+        DeltaEnc(network=network, config=config, optimizer=create_optimizer(network, config),
+                 X_train=wrapper.full_train_X, y_train=wrapper.full_train_Y, target=wrapper.target,
+                 output_scaler=wrapper.output_scaler, input_scaler=wrapper.input_scaler,
+                 ).save_ckpt(str(tmp_path), model_type, checkpoint_metadata=wrapper._checkpoint_metadata())
+    return wrapper, checkpoint
+
+
+@pytest.mark.parametrize("model_type", ["nnEnsemble", "delUQ"])
+@pytest.mark.parametrize("unique", [True, False])
+@pytest.mark.parametrize("q,propose_best", [(1, False), (3, False), (3, True)])
+def test_ts_nn_surrogates(model_type, unique, q, propose_best, single_fidelity_data_file, tmp_path,
+                          minimal_nn_config, monkeypatch):
+    import deepopt.models as models
+    from deepopt.models import load_deepopt_wrapper
+
+    nn_config = dict(minimal_nn_config, n_estimators=4)
+    _, checkpoint = _nn_ts_wrapper(model_type, single_fidelity_data_file, tmp_path, nn_config)
+    loaded = load_deepopt_wrapper(str(checkpoint), device="cpu")
+    loaded.config_settings.set_setting("optimization", {"ts_candidate_pool_size": 16, "ts_unique": unique})
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("TS must not call a continuous acquisition optimizer.")
+
+    monkeypatch.setattr(models, "optimize_acqf", forbidden)
+    monkeypatch.setattr(models, "optimize_acqf_mixed", forbidden)
+    model = loaded.load_model(str(checkpoint))
+    candidates, acq_value = loaded.get_candidates(model, "TS", q, propose_best=propose_best, random_seed=5)
+    assert acq_value is None and candidates.shape == (q, 2)
+    pool = models.draw_sobol_samples(bounds=torch.tensor([[0., 0.], [1., 1.]]), n=16, q=1, seed=5).squeeze(-2)
+    assert all((pool == candidate).all(-1).any() for candidate in candidates)
+    if unique:
+        assert len(torch.unique(candidates, dim=0)) == q
+    repeat, _ = loaded.get_candidates(loaded.load_model(str(checkpoint)), "TS", q,
+                                      propose_best=propose_best, random_seed=5)
+    torch.testing.assert_close(candidates, repeat)
+
+    outputs = {}
+    for name in ("first", "second"):
+        outputs[name] = tmp_path / f"{name}.npy"
+        loaded.optimize(str(outputs[name]), str(checkpoint), "TS", num_candidates=q,
+                        propose_best=propose_best, random_seed=11)
+    saved = np.load(outputs["first"])
+    assert saved.shape == (q, 2) and np.isfinite(saved).all()
+    assert (saved >= [0., 0.]).all() and (saved <= [2., 4.]).all()
+    np.testing.assert_array_equal(saved, np.load(outputs["second"]))
+
+
+@pytest.mark.parametrize("model_type", ["nnEnsemble", "delUQ"])
+def test_ts_nn_cli_matches_python(model_type, single_fidelity_data_file, tmp_path, minimal_nn_config):
+    from deepopt.deepopt_cli import deepopt_cli
+    from deepopt.models import load_deepopt_wrapper
+
+    _, checkpoint = _nn_ts_wrapper(model_type, single_fidelity_data_file, tmp_path,
+                                   dict(minimal_nn_config, n_estimators=4))
+    python_output = tmp_path / "python.npy"
+    load_deepopt_wrapper(str(checkpoint), device="cpu").optimize(
+        str(python_output), str(checkpoint), "TS", num_candidates=2, random_seed=37)
+    result = CliRunner().invoke(deepopt_cli, [
+        "optimize", "-l", str(checkpoint), "-o", str(tmp_path / "cli.npy"), "-a", "TS", "-q", "2",
+        "--random-seed", "37", "--device", "cpu",
+    ])
+    assert result.exit_code == 0, (result.output, result.exception)
+    np.testing.assert_array_equal(np.load(python_output), np.load(tmp_path / "cli.npy"))
+
+
+@pytest.mark.parametrize("model_type,multi_fidelity,match", [
+    ("GP", True, "single-fidelity"), ("nnEnsemble", True, "single-fidelity"),
+    ("delUQ", True, "single-fidelity"), ("TabPFN", False, "GP, delUQ, and nnEnsemble"),
+])
+def test_ts_optimize_rejects_before_loading_checkpoint(ts_wrapper, tmp_path, monkeypatch,
+                                                       model_type, multi_fidelity, match):
+    def forbidden(**kwargs):
+        raise AssertionError("Unsupported TS requests must fail before loading the checkpoint.")
+
+    monkeypatch.setattr(ts_wrapper, "load_model", forbidden)
+    monkeypatch.setattr(ts_wrapper, "multi_fidelity", multi_fidelity)
+    monkeypatch.setitem(ts_wrapper.config_settings.config_settings, "model_type", model_type)
+    with pytest.raises(ValueError, match=match):
+        ts_wrapper.optimize(str(tmp_path / "out.npy"), "unused.pt", "TS")
+    assert not (tmp_path / "out.npy").exists()
+
+
+def test_ts_rejects_real_multi_fidelity_gp(multi_fidelity_data_file, tmp_path):
+    from deepopt.configuration import ConfigSettings
+    from deepopt.deepopt_cli import deepopt_cli
+    from deepopt.models import GPModel
+
+    wrapper = GPModel(data_file=str(multi_fidelity_data_file), bounds=[[0., 0., 0.], [1., 1., 1.]],
+                      config_settings=ConfigSettings("GP"), device="cpu", multi_fidelity=True)
+    with pytest.raises(ValueError, match="single-fidelity"):
+        wrapper.get_candidates(None, "TS", 2)
+    checkpoint = tmp_path / "mf_gp.pt"
+    wrapper.train(str(checkpoint))
+    result = CliRunner().invoke(deepopt_cli, [
+        "optimize", "-l", str(checkpoint), "-o", str(tmp_path / "out.npy"), "-a", "TS", "--device", "cpu",
+    ])
+    assert result.exit_code == 2
+    assert "TS supports only single-fidelity optimization" in result.output
+    assert not (tmp_path / "out.npy").exists()
+
+
+@pytest.mark.parametrize("model_type,multi_fidelity,message", [
+    ("GP", True, "TS supports only single-fidelity optimization"),
+    ("nnEnsemble", True, "TS supports only single-fidelity optimization"),
+    ("TabPFN", False, "TS supports only GP, delUQ, and nnEnsemble models (got TabPFN)"),
+])
+def test_ts_cli_rejects_unsupported_before_optimize(monkeypatch, tmp_path, model_type, multi_fidelity, message):
+    import sys
+    from deepopt.configuration import ConfigSettings
+    from deepopt.deepopt_cli import deepopt_cli
+
+    model = SimpleNamespace(multi_fidelity=multi_fidelity, config_settings=ConfigSettings(model_type),
+                            optimize=lambda **kwargs: pytest.fail("optimize must not run"))
+    monkeypatch.setitem(sys.modules, "deepopt.models", SimpleNamespace(
+        AcquisitionOptimizationConstraints=SimpleNamespace,
+        get_checkpoint_metadata=lambda path: {"model_type": model_type},
+        load_deepopt_wrapper=lambda *args, **kwargs: model,
+    ))
+    checkpoint = tmp_path / "model.pt"
+    checkpoint.touch()
+    result = CliRunner().invoke(deepopt_cli, [
+        "optimize", "-l", str(checkpoint), "-o", str(tmp_path / "out.npy"), "-a", "TS",
+    ])
+    assert result.exit_code == 2
+    assert message in result.output
