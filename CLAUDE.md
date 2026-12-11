@@ -103,7 +103,7 @@ Preserve these unless intentionally breaking compatibility:
 
 - Model type strings are exact and user-facing: `"GP"`, `"delUQ"`, `"nnEnsemble"`.
 - CLI command names: `learn`, `optimize`.
-- `TS` (batch Thompson sampling) is allowed only for `TS_SUPPORTED_MODEL_TYPES` (`GP`, `delUQ`, `nnEnsemble`, in `defaults.py`) and only single-fidelity; both `optimize` (API) and the CLI reject other combinations before loading the checkpoint. TS returns `None` for `acq_value`.
+- `TS` (batch Thompson sampling) is allowed only for `TS_SUPPORTED_MODEL_TYPES` (`GP`, `delUQ`, `nnEnsemble`, in `defaults.py`) and only single-fidelity; `optimize` (API) rejects other combinations before `load_model`; the CLI rejects them with `click.UsageError` after reading checkpoint metadata/building the wrapper but before `load_model`. TS returns `None` for `acq_value`.
 - The per-call `random_seed` argument of `optimize`/`get_candidates` is TS-only (other methods raise); the CLI forwards `--random-seed` only for TS. `optimization.ts_unique`/`ts_candidate_pool_size` are profile keys, so old configs without them still resolve.
 - CLI bounds and list-like numeric inputs are JSON strings parsed with `json.loads`, e.g. `"[[0, 1], [0, 1]]"` and `"[1, 10]"`.
 - `.npz` training files are expected to contain keys `X` and `y`.

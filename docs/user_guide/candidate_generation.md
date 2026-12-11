@@ -32,8 +32,9 @@ gradient acquisition optimization. For `GP` these are latent GP functions. For
 `nnEnsemble` and `delUQ`, DeepOpt samples the same joint Gaussian posterior used
 by EI/KG: its mean and covariance over the pool come from the ensemble members
 (`nnEnsemble`) or from randomly sampled training anchors (`delUQ`). That
-covariance has rank at most `n_estimators - 1` (or the anchor count minus one)
-plus a small diagonal jitter, so draws vary mostly along the directions the
+covariance has rank at most `n_estimators - 1` (`nnEnsemble`) or 99 (`delUQ`,
+which uses 100 anchors per query) plus a small diagonal jitter (`1e-6`, raised
+up to `1e-3` if the Cholesky factorization fails), so draws vary mostly along the directions the
 ensemble disagrees on. DeepOpt retains its maximization convention, checkpoint loading,
 scaling, device handling, and original-unit NumPy candidate saving.
 
