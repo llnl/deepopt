@@ -160,6 +160,10 @@ def _torch_load(learner_file: str, map_location: str = "cpu", weights_only: bool
         return torch.load(learner_file, map_location=map_location)
 
 
+# PyTorch < 2.0's ``weights_only=True`` loader cannot read Python floats, so DeepOpt metadata needs a full load there.
+_TORCH_WEIGHTS_ONLY_REJECTS_FLOATS = int(torch.__version__.split(".")[0]) < 2
+
+
 def get_checkpoint_metadata(learner_file: str, map_location: str = "cpu") -> Optional[Dict[str, Any]]:
     """
     Read self-describing DeepOpt metadata from a checkpoint.
@@ -167,6 +171,10 @@ def get_checkpoint_metadata(learner_file: str, map_location: str = "cpu") -> Opt
     Legacy checkpoints that do not contain ``deepopt_checkpoint`` metadata return
     ``None``. Checkpoints that contain malformed DeepOpt metadata raise
     ``ValueError`` so callers can distinguish old files from broken modern files.
+
+    The checkpoint is read with PyTorch's restricted ``weights_only=True`` loader. On
+    PyTorch < 2.0, that loader cannot read the floats in DeepOpt metadata, so this
+    function falls back to a full unpickle; only call it there on trusted files.
 
     :param learner_file: Path to the checkpoint file saved with ``torch.save``.
     :param map_location: Device mapping passed to ``torch.load``.
@@ -176,8 +184,10 @@ def get_checkpoint_metadata(learner_file: str, map_location: str = "cpu") -> Opt
     try:
         checkpoint = _torch_load(learner_file, map_location=map_location, weights_only=True)
     except Exception:
-        # Older PyTorch (e.g. 1.13) restricted unpicklers reject numpy arrays and floats stored in
-        # metadata; fall back to the same full load that load_model already performs on this file.
+        if not _TORCH_WEIGHTS_ONLY_REJECTS_FLOATS:
+            return None
+        # PyTorch < 2.0's restricted unpickler rejects plain Python floats, which every DeepOpt
+        # config_settings contains, so fall back to a full (unrestricted) load on those versions.
         try:
             checkpoint = _torch_load(learner_file, map_location=map_location, weights_only=False)
         except Exception:

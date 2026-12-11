@@ -42,11 +42,10 @@ Runtime requirements include heavy scientific/BO dependencies:
 - `ray[tune]`
 - `scikit-learn`, `scipy`, `numpy`, `click`, `pyyaml`, `psutil`, etc.
 
-On the environment checked when this file was written:
+Environment notes (LC Python 3.9 env, checked 2026-12-11):
 
-- `python3 -m pytest` worked.
-- `pytest` was not on `PATH` as a standalone executable.
-- `botorch`, `gpytorch`, and `ray` were not installed, so tests requiring them skip cleanly.
+- `python3 -m pytest` works; `pytest` is not on `PATH` as a standalone executable.
+- `botorch`, `gpytorch`, `ray`, and torch 1.13.1 are installed, so BO-dependent tests run. In environments without them, those tests skip.
 
 Do not install missing dependencies unless the user explicitly approves. Follow the global HPC safety rules: no heavy fitting, Ray tuning, multiprocessing, large benchmarks, or BO sweeps on login nodes.
 
@@ -108,13 +107,14 @@ Preserve these unless intentionally breaking compatibility:
 - Multi-fidelity mode treats the last input column as fidelity, rounds it after normalization, and sets `target_fidelities` to the highest fidelity index.
 - `Defaults` values are part of the public behavior and covered by tests.
 - Since v1.3.0, `NNENSEMBLE_CONFIG` uses `dropout_prob` (no longer the historical misspelled `droupout_prob`). `ConfigSettings` still maps a user-supplied `droupout_prob` to `dropout_prob` before filling defaults; an explicit `dropout_prob` wins. `extrapolation_a1/a2`, `cutmix`, `se`, `positive_output` are carried in the nnEnsemble defaults but not read by code.
+- `NNEnsemble.load_ckpt` raises `ValueError` if the checkpoint's network count differs from `n_estimators` (or `state_dict`/`B` lengths differ).
+- `get_checkpoint_metadata` falls back to a full (non-`weights_only`) load only on PyTorch < 2.0, where the restricted loader rejects Python floats in metadata.
 - NN checkpoint dictionaries contain keys like `epoch`, `state_dict`, `B`, and `opt_state_dict`, plus scaler state and optional `deepopt_checkpoint` metadata in modern checkpoints.
 - Multi-fidelity candidate saving with `integer_fidelities=True` currently produces an object dtype array by concatenating float columns with an integer fidelity column.
 
 ## Development workflow guidance
 
 - Keep `CHANGELOG.md` up to date: add an entry under the current unreleased version for every user-visible change (defaults, CLI, config, checkpoint format, fixes).
-
 - Keep changes small and scientific-code-oriented; avoid broad product-style refactors unless asked.
 - For behavior changes, first identify which public surface is affected: CLI, config, defaults, model init/data handling, acquisition behavior, checkpoint format, docs examples.
 - Add regression tests for public behavior before or with fixes.

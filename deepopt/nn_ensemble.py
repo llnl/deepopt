@@ -293,6 +293,20 @@ class NNEnsemble(Model):
         :param name: The checkpoint base name, without the ``.ckpt`` suffix.
         """
         saved_state = torch.load(os.path.join(path, name + ".ckpt"), map_location=self.device)
+        n_saved = len(saved_state["state_dict"])
+        if len(saved_state["B"]) != n_saved:
+            raise ValueError(
+                f"NNEnsemble checkpoint is inconsistent: {n_saved} network state dicts but "
+                f"{len(saved_state['B'])} Fourier feature matrices (B)."
+            )
+        if n_saved != len(self.f_predictor):
+            raise ValueError(
+                f"NNEnsemble checkpoint contains {n_saved} networks but the configuration builds "
+                f"{len(self.f_predictor)} (n_estimators). Pass a config whose n_estimators and other "
+                "architecture settings match the ones used for training (legacy checkpoints trained with "
+                "pre-1.3.0 defaults need n_estimators: 100, ff: true, dropout: true, dropout_prob: 0.2, "
+                "variance: 0.001)."
+            )
         if "input_scaler" in saved_state:
             self.input_scaler = InputScaler.from_state_dict(saved_state["input_scaler"], device=self.device)
         if "output_scaler" in saved_state:
@@ -324,15 +338,6 @@ class NNEnsemble(Model):
         self.y_train_nn = self.y_train_scaled.moveaxis(-2, 0).reshape(self.n_train, -1)
         self.nn_input_dim = self.X_train_nn.shape[1]
         self.nn_output_dim = self.y_train_nn.shape[1]
-        n_saved = len(saved_state["state_dict"])
-        if n_saved != len(self.f_predictor) or len(saved_state["B"]) != n_saved:
-            raise ValueError(
-                f"NNEnsemble checkpoint contains {n_saved} networks but the configuration builds "
-                f"{len(self.f_predictor)} (n_estimators). Pass a config whose n_estimators and other "
-                "architecture settings match the ones used for training (legacy checkpoints trained with "
-                "pre-1.3.0 defaults need n_estimators: 100, ff: true, dropout: true, dropout_prob: 0.2, "
-                "variance: 0.001)."
-            )
         for f_pred,state_dict,B in zip(self.f_predictor,saved_state["state_dict"],saved_state["B"]):
             f_pred.load_state_dict(state_dict)
             f_pred.B = B

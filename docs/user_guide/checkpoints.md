@@ -34,7 +34,7 @@ print(metadata["model_type"])
 print(metadata["training_data"].keys())
 ```
 
-`get_checkpoint_metadata` returns `None` for legacy checkpoints that do not contain DeepOpt metadata. If a checkpoint contains a malformed `deepopt_checkpoint` entry, it raises `ValueError` so broken modern files are not silently treated as old checkpoints.
+`get_checkpoint_metadata` returns `None` for legacy checkpoints that do not contain DeepOpt metadata. If a checkpoint contains a malformed `deepopt_checkpoint` entry, it raises `ValueError` so broken modern files are not silently treated as old checkpoints. On PyTorch < 2.0, its restricted `weights_only` loader cannot read the floats stored in DeepOpt metadata, so `get_checkpoint_metadata` falls back to a full unpickle; only inspect trusted files there.
 
 ## Loading wrappers and models
 

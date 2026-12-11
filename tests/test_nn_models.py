@@ -295,3 +295,11 @@ def test_nnensemble_load_ckpt_rejects_n_estimators_mismatch(tmp_path, minimal_nn
 
     with pytest.raises(ValueError, match="contains 3 networks but the configuration builds 2"):
         build(2).load_ckpt(str(tmp_path), "ensemble")
+    with pytest.raises(ValueError, match="contains 3 networks but the configuration builds 4"):
+        build(4).load_ckpt(str(tmp_path), "ensemble")
+
+    ckpt = torch.load(tmp_path / "ensemble.ckpt")
+    ckpt["B"] = ckpt["B"][:2]
+    torch.save(ckpt, tmp_path / "inconsistent.ckpt")
+    with pytest.raises(ValueError, match="3 network state dicts but 2 Fourier feature matrices"):
+        build(3).load_ckpt(str(tmp_path), "inconsistent")
