@@ -343,6 +343,39 @@ def test_conditional_option_is_ignored_when_dependency_missing(
     assert kwargs["x_stddev"] is None
 
 
+def test_optimize_cli_omitted_options_are_none_not_click_sentinel(single_fidelity_data_file, tmp_path):
+    """Click >= 8.3 uses an UNSET sentinel internally; it must not reach the callback."""
+    learner_file = tmp_path / "learner.ckpt"
+    learner_file.write_text("placeholder")
+    optimize_cmd = deepopt_cli.commands["optimize"]
+
+    ctx = optimize_cmd.make_context(
+        "optimize",
+        [
+            "-i",
+            str(single_fidelity_data_file),
+            "-o",
+            str(tmp_path / "suggested.npy"),
+            "-l",
+            str(learner_file),
+            "-b",
+            "[[0, 1], [0, 1]]",
+            "-m",
+            "GP",
+            "-q",
+            "2",
+            "-a",
+            "KG",
+        ],
+    )
+
+    allowed_types = (type(None), str, int, float, bool)
+    bad = {name: value for name, value in ctx.params.items() if not isinstance(value, allowed_types)}
+    assert bad == {}
+    for name in ("risk_measure", "risk_level", "risk_n_deltas", "x_stddev", "inequality_constraints", "nonlinear_mode"):
+        assert ctx.params[name] is None
+
+
 def test_modern_optimize_cli_uses_checkpoint_metadata(monkeypatch, tmp_path):
     checkpoint = tmp_path / "learner.ckpt"
     X = torch.tensor([[0.0, 0.0], [1.0, 1.0]], dtype=torch.float32)
