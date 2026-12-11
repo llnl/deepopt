@@ -1134,3 +1134,37 @@ def test_risk_accessors_select_botorch_objectives(monkeypatch, single_fidelity_d
 
 def test_deepopt_base_model_remains_abstract():
     assert bool(getattr(DeepoptBaseModel, "__abstractmethods__"))
+
+
+def test_get_checkpoint_metadata_reads_numpy_metadata(tmp_path):
+    # Older PyTorch restricted loaders reject numpy arrays; metadata must still be found.
+    from deepopt.models import get_checkpoint_metadata
+
+    path = tmp_path / "np_meta.ckpt"
+    torch.save(
+        {
+            DEEPOPT_CHECKPOINT_KEY: {
+                "schema_version": 1,
+                "model_type": "GP",
+                "training_data": {"X": np.zeros((2, 2)), "y": np.zeros((2, 1))},
+                "bounds": np.array([[0.0, 0.0], [1.0, 1.0]]),
+                "config_settings": {"model_type": "GP"},
+                "multi_fidelity": False,
+            }
+        },
+        path,
+    )
+
+    metadata = get_checkpoint_metadata(str(path))
+
+    assert metadata is not None
+    assert metadata["model_type"] == "GP"
+
+
+def test_get_checkpoint_metadata_returns_none_for_legacy_checkpoint(tmp_path):
+    from deepopt.models import get_checkpoint_metadata
+
+    path = tmp_path / "legacy.ckpt"
+    torch.save({"state_dict": [], "B": []}, path)
+
+    assert get_checkpoint_metadata(str(path)) is None

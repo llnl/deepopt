@@ -14,9 +14,9 @@ The following options configure neural-network surrogate training for `nnEnsembl
 | ------ | ----------- | ------- |
 | `n_estimators` | Number of neural networks in an `nnEnsemble` model. | `nnEnsemble`: `10` |
 | `ff` | Whether to use Fourier features before the neural network layers. | `delUQ`: `True`; `nnEnsemble`: `False` |
-| `dist` | Initial Fourier-frequency distribution: `uniform`, `gaussian`, or `laplace`. | `uniform` |
-| `mapping_size` | Number of Fourier frequencies when `ff` is enabled. | `128` |
-| `variance` | Scale parameter for the Fourier-frequency distribution. | `delUQ`: `0.001`; `nnEnsemble`: `0.0015625` |
+| `dist` | Initial Fourier-frequency distribution: `uniform`, `gaussian`, or `laplace`. Used only when `ff` is enabled. | `uniform` |
+| `mapping_size` | Number of Fourier frequencies. Used only when `ff` is enabled. | `128` |
+| `variance` | Scale parameter for the Fourier-frequency distribution. Used only when `ff` is enabled. | `delUQ`: `0.001`; `nnEnsemble`: `0.0015625` |
 | `activation` | Activation function: `relu`, `tanh`, `identity`, or `siren`. | `relu` |
 | `w0` | SIREN initialization scale. | `30` |
 | `n_layers` | Total number of network layers, including first and last layers. | `4` |

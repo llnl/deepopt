@@ -279,3 +279,19 @@ def test_deltaenc_checkpoint_round_trip_preserves_input_scaler(tmp_path, minimal
     model.load_ckpt(str(tmp_path), "delta")
 
     torch.testing.assert_close(model.input_scaler.transform(torch.tensor([[15.0, 30.0]])), torch.tensor([[0.5, 0.5]]))
+
+
+def test_nnensemble_load_ckpt_rejects_n_estimators_mismatch(tmp_path, minimal_nn_config):
+    settings = _settings(tmp_path, "nnEnsemble", minimal_nn_config)
+    X = torch.tensor([[0.0, 0.0], [1.0, 1.0]], dtype=torch.float32)
+    y = torch.tensor([[1.0], [2.0]], dtype=torch.float32)
+
+    def build(n):
+        networks = [MLP(settings, unc_type="ensemble", input_dim=2, output_dim=1, device="cpu") for _ in range(n)]
+        optimizers = [create_optimizer(network, settings) for network in networks]
+        return NNEnsemble(networks, settings, optimizers, X, y)
+
+    build(3).save_ckpt(str(tmp_path), "ensemble")
+
+    with pytest.raises(ValueError, match="contains 3 networks but the configuration builds 2"):
+        build(2).load_ckpt(str(tmp_path), "ensemble")

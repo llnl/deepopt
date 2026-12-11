@@ -58,11 +58,7 @@ Default command:
 python3 -m pytest -q
 ```
 
-Expected result in the lightweight environment at creation time:
-
-```text
-19 passed, 4 skipped
-```
+Run it on a compute node (e.g. `srun -p pdebug -A wbronze -N1 -n1 -t 15 python3 -m pytest -q`). On the LC Python 3.9 environment (torch 1.13, click 8.0.4) as of 2026-12-11: 170 passed, 24 failed. All 24 failures are CLI tests that hit `AttributeError: 'Context' object has no attribute '_opt_prefixes'`, because the environment's Click 8.0.4 is older than the required `click>=8.1.0`.
 
 Pytest markers are defined in `pytest.ini`:
 
@@ -74,7 +70,7 @@ Important test files:
 - `tests/test_configuration.py`
   - Config/default behavior.
   - Explicit full-dict regressions for `NNENSEMBLE_CONFIG` and `DELUQ_CONFIG`, plus legacy `droupout_prob` user-config aliasing.
-  - Explicit regression that JSON config loading currently raises `TypeError` because `configuration.py` passes a file object to `json.loads`. If fixing JSON config loading, update this test to expected-success.
+  - JSON config overrides load successfully (`test_config_settings_loads_json_overrides`).
 - `tests/test_cli.py`
   - CLI help, `get_deepopt_model`, conditional options, JSON CLI argument parsing.
   - Uses monkeypatching to avoid real training/optimization.
@@ -116,6 +112,8 @@ Preserve these unless intentionally breaking compatibility:
 - Multi-fidelity candidate saving with `integer_fidelities=True` currently produces an object dtype array by concatenating float columns with an integer fidelity column.
 
 ## Development workflow guidance
+
+- Keep `CHANGELOG.md` up to date: add an entry under the current unreleased version for every user-visible change (defaults, CLI, config, checkpoint format, fixes).
 
 - Keep changes small and scientific-code-oriented; avoid broad product-style refactors unless asked.
 - For behavior changes, first identify which public surface is affected: CLI, config, defaults, model init/data handling, acquisition behavior, checkpoint format, docs examples.

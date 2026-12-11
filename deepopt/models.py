@@ -176,7 +176,12 @@ def get_checkpoint_metadata(learner_file: str, map_location: str = "cpu") -> Opt
     try:
         checkpoint = _torch_load(learner_file, map_location=map_location, weights_only=True)
     except Exception:
-        return None
+        # Older PyTorch (e.g. 1.13) restricted unpicklers reject numpy arrays and floats stored in
+        # metadata; fall back to the same full load that load_model already performs on this file.
+        try:
+            checkpoint = _torch_load(learner_file, map_location=map_location, weights_only=False)
+        except Exception:
+            return None
     if not isinstance(checkpoint, dict) or DEEPOPT_CHECKPOINT_KEY not in checkpoint:
         return None
     metadata = checkpoint[DEEPOPT_CHECKPOINT_KEY]
