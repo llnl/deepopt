@@ -14,7 +14,7 @@ import numpy as np
 from click.core import iter_params_for_processing
 
 from deepopt.configuration import ConfigSettings
-from deepopt.defaults import Defaults
+from deepopt.defaults import TS_SUPPORTED_MODEL_TYPES, Defaults
 
 try:
     # Click >= 8.3 stores unprovided parameter values as an ``UNSET`` sentinel
@@ -391,10 +391,10 @@ def learn(
               The acquisition function.
               [NOTE: Some acquisition functions only work with a specific fidelity.]
               \b
-              Single    - [KG|MaxValEntropy|EI|NEI]
+              Single    - [KG|MaxValEntropy|EI|NEI|TS] (TS: GP/delUQ/nnEnsemble, box bounds only)
               Multi     - [KG|MaxValEntropy]
               """,
-    type=click.Choice(["EI", "NEI", "KG", "MaxValEntropy"]),
+    type=click.Choice(["EI", "NEI", "KG", "MaxValEntropy", "TS"]),
     required=True,
 )
 @click.option(
@@ -537,6 +537,12 @@ def learn(
     help="Additional retries after nonlinear constrained optimizer failure warnings. Defaults to optimization.nonlinear_optimization_retries.",
     type=click.IntRange(min=0),
 )
+@click.option(
+    "--ts-candidate-pool-size",
+    help="Sobol pool size for TS, separate from batch size. DeepOpt heuristic: max(1024, 4 * batch size), or optimization.ts_candidate_pool_size.",
+    type=click.IntRange(min=1),
+    default=None,
+)
 def optimize(
     infile,
     outfile,
@@ -564,6 +570,7 @@ def optimize(
     nonlinear_initial_raw_samples,
     nonlinear_initial_max_tries,
     nonlinear_optimization_retries,
+    ts_candidate_pool_size,
 ) -> None:
     """
     Load a trained checkpoint and propose new simulation points.
@@ -574,6 +581,9 @@ def optimize(
     constraints are specified in original input units. Omitted nonlinear control
     flags fall back to values in the ``optimization`` config section.
     """
+    if ts_candidate_pool_size is not None and acq_method != "TS":
+        raise click.UsageError("--ts-candidate-pool-size requires --acq-method TS.")
+
     from deepopt.models import AcquisitionOptimizationConstraints, get_checkpoint_metadata, load_deepopt_wrapper
 
     checkpoint_metadata = get_checkpoint_metadata(learner_file)
@@ -605,8 +615,38 @@ def optimize(
                     optimize_config_settings.get_setting("optimization"),
                 )
 
+    if acq_method == "TS":
+        # Reject unsupported TS combinations before parsing risk/fidelity options.
+        ts_model_type = model.config_settings.get_setting("model_type")
+        if ts_model_type not in TS_SUPPORTED_MODEL_TYPES:
+            raise click.UsageError(f"TS supports only GP, delUQ, and nnEnsemble models (got {ts_model_type}).")
+        if model.multi_fidelity:
+            raise click.UsageError(
+                "TS supports only single-fidelity optimization; use KG or MaxValEntropy for multi-fidelity."
+            )
+
+    if ts_candidate_pool_size is not None:
+        optimization_config = dict(model.config_settings.config_settings.get("optimization") or {})
+        optimization_config["ts_candidate_pool_size"] = ts_candidate_pool_size
+        model.config_settings.set_setting("optimization", optimization_config)
+
+    if acq_method == "TS":
+        # Click 8.3 leaves missing values in this legacy parser as UNSET.
+        # Normalize only TS callback inputs; preserve the shared parser behavior.
+        (risk_measure, risk_level, risk_n_deltas, x_stddev, inequality_constraints,
+         equality_constraints, nonlinear_inequality_constraints, nonlinear_mode,
+         nonlinear_initial_raw_samples, nonlinear_initial_max_tries,
+         nonlinear_optimization_retries) = (
+            None if value is getattr(click.core, "UNSET", None) else value
+            for value in (risk_measure, risk_level, risk_n_deltas, x_stddev,
+                          inequality_constraints, equality_constraints, nonlinear_inequality_constraints,
+                          nonlinear_mode, nonlinear_initial_raw_samples, nonlinear_initial_max_tries,
+                          nonlinear_optimization_retries)
+        )
+        if risk_measure is None:
+            risk_level = risk_n_deltas = x_stddev = None
     risk_measure = None if risk_measure == "None" else risk_measure
-    if risk_measure:
+    if risk_measure and acq_method != "TS":
         # x_stddev = torch.tensor(json.loads(x_stddev),dtype=torch.float,device=device)
         x_stddev = np.array(json.loads(x_stddev),dtype=np.float32)
     if model.multi_fidelity:
@@ -642,6 +682,7 @@ def optimize(
         propose_best=propose_best,
         integer_fidelities=integer_fidelities,
         optimization_constraints=optimization_constraints,
+        **({"random_seed": random_seed} if acq_method == "TS" else {}),
     )
 
 

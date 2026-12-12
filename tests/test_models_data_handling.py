@@ -1134,3 +1134,48 @@ def test_risk_accessors_select_botorch_objectives(monkeypatch, single_fidelity_d
 
 def test_deepopt_base_model_remains_abstract():
     assert bool(getattr(DeepoptBaseModel, "__abstractmethods__"))
+
+
+def _realistic_metadata(schema_version=1):
+    # Mirrors DeepOpt-written metadata: tensor data/bounds plus float-valued config settings.
+    return {
+        "schema_version": schema_version,
+        "model_type": "nnEnsemble",
+        "training_data": {"X": torch.zeros(2, 2), "y": torch.zeros(2, 1)},
+        "bounds": torch.tensor([[0.0, 0.0], [1.0, 1.0]]),
+        "config_settings": {"model_type": "nnEnsemble", "learning_rate": 0.001, "variance": 0.0015625},
+        "multi_fidelity": False,
+    }
+
+
+def test_get_checkpoint_metadata_reads_float_config_metadata(tmp_path):
+    # PyTorch < 2.0 restricted loaders reject Python floats; metadata must still be found.
+    from deepopt.models import get_checkpoint_metadata
+
+    path = tmp_path / "meta.ckpt"
+    torch.save({DEEPOPT_CHECKPOINT_KEY: _realistic_metadata(), "output_scaler": {"eps": 1e-8}}, path)
+
+    metadata = get_checkpoint_metadata(str(path))
+
+    assert metadata is not None
+    assert metadata["model_type"] == "nnEnsemble"
+    assert metadata["config_settings"]["learning_rate"] == 0.001
+
+
+def test_get_checkpoint_metadata_rejects_bad_schema_with_float_metadata(tmp_path):
+    from deepopt.models import get_checkpoint_metadata
+
+    path = tmp_path / "bad.ckpt"
+    torch.save({DEEPOPT_CHECKPOINT_KEY: _realistic_metadata(schema_version=999)}, path)
+
+    with pytest.raises(ValueError, match="Unsupported DeepOpt checkpoint schema version"):
+        get_checkpoint_metadata(str(path))
+
+
+def test_get_checkpoint_metadata_returns_none_for_legacy_checkpoint(tmp_path):
+    from deepopt.models import get_checkpoint_metadata
+
+    path = tmp_path / "legacy.ckpt"
+    torch.save({"state_dict": [], "B": []}, path)
+
+    assert get_checkpoint_metadata(str(path)) is None

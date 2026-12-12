@@ -520,7 +520,7 @@ See [Configuration Settings](configuration.md#optimization-settings) for all opt
 
 To do risk-averse optimization, simply specify the `risk_measure` (CLI: `--risk-measure`), `risk_level` (CLI: `--risk-level`), `risk_n_deltas` (CLI: `--risk-n-deltas`), and `x_stddev` (CLI: `--X-stddev`) when calling `optimize`.
 
-The available risk measures are VaR (Value-at-Risk) and CVaR (Conditional Value-at-Risk). The risk level is between 0 and 1 and sets the corresponding alpha value (see the BoTorch [example](https://botorch.org/tutorials/risk_averse_bo_with_environmental_variables) for more details). `MaxValEntropy` does not currently support risk measures.
+The available risk measures are VaR (Value-at-Risk) and CVaR (Conditional Value-at-Risk). The risk level is between 0 and 1 and sets the corresponding alpha value (see the BoTorch [example](https://botorch.org/tutorials/risk_averse_bo_with_environmental_variables) for more details). `MaxValEntropy` and `TS` do not currently support risk measures.
 
 `risk_n_deltas` sets the number of samples to draw for input perturbations (more accuracy and longer run time for larger values). 
 

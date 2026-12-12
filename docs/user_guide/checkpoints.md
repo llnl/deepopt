@@ -34,7 +34,7 @@ print(metadata["model_type"])
 print(metadata["training_data"].keys())
 ```
 
-`get_checkpoint_metadata` returns `None` for legacy checkpoints that do not contain DeepOpt metadata. If a checkpoint contains a malformed `deepopt_checkpoint` entry, it raises `ValueError` so broken modern files are not silently treated as old checkpoints.
+`get_checkpoint_metadata` returns `None` for legacy checkpoints that do not contain DeepOpt metadata. If a checkpoint contains a malformed `deepopt_checkpoint` entry, it raises `ValueError` so broken modern files are not silently treated as old checkpoints. On PyTorch < 2.0, its restricted `weights_only` loader cannot read the floats stored in DeepOpt metadata, so `get_checkpoint_metadata` falls back to a full unpickle; only inspect trusted files there.
 
 ## Loading wrappers and models
 
@@ -79,6 +79,20 @@ botorch_model = model.load_model("legacy_learner.ckpt")
 ```
 
 The CLI follows the same rule: legacy checkpoints require `--infile`, `--bounds`, and `--model-type` during `deepopt optimize`.
+
+!!! warning "Legacy `nnEnsemble` checkpoints and the 1.3.0 defaults"
+
+    Legacy checkpoints do not record their training configuration, so the architecture is rebuilt from the configuration you pass in. DeepOpt 1.3.0 changed the `nnEnsemble` defaults, so a legacy `nnEnsemble` checkpoint trained with the pre-1.3.0 defaults must be loaded with a config file that restores them:
+
+    ```yaml title="legacy_nnensemble.yaml"
+    n_estimators: 100
+    ff: true
+    dropout: true
+    dropout_prob: 0.2
+    variance: 0.001
+    ```
+
+    Pass it as `ConfigSettings("nnEnsemble", config_file="legacy_nnensemble.yaml")`, or with `--config-file` on the CLI. If the number of saved networks does not match `n_estimators`, loading raises `ValueError`. Self-describing checkpoints (DeepOpt 1.0.0 and later) store their configuration and need no extra config.
 
 ## Neural surrogate checkpoint contents
 

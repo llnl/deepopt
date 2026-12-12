@@ -12,13 +12,100 @@ Single-fidelity optimization supports:
 - `NEI` — Noisy Expected Improvement
 - `KG` — Knowledge Gradient
 - `MaxValEntropy` — Max-value entropy search
+- `TS` — Batch Thompson sampling (single-objective GP, delUQ, or nnEnsemble; box bounds only)
 
 Multi-fidelity optimization supports:
 
 - `KG`
 - `MaxValEntropy`
 
+`TS` is not available for multi-fidelity models; requesting it raises an error
+before the checkpoint is loaded.
+
 `KG` and entropy-style acquisition functions are more expensive, so DeepOpt uses the lower-budget settings from the resolved optimization profile for those paths. See [Configuration Settings](configuration.md#optimization-settings) for profile and budget settings.
+
+## Batch Thompson sampling
+
+TS generates a scrambled Sobol pool in model input coordinates and samples joint
+functions from the surrogate posterior with `observation_noise=False`, bypassing
+gradient acquisition optimization. For `GP` these are latent GP functions. For
+`nnEnsemble` and `delUQ`, DeepOpt samples the same joint Gaussian posterior used
+by EI/KG: its mean and covariance over the pool come from the ensemble members
+(`nnEnsemble`) or from randomly sampled training anchors (`delUQ`). That
+covariance has rank at most `n_estimators - 1` (`nnEnsemble`) or 99 (`delUQ`,
+which uses 100 anchors per query) plus a small diagonal jitter (`1e-6`, raised
+up to `1e-3` if the Cholesky factorization fails), so draws vary mostly along the directions the
+ensemble disagrees on. DeepOpt retains its maximization convention, checkpoint loading,
+scaling, device handling, and original-unit NumPy candidate saving.
+
+`optimization.ts_unique` defaults to `true`: DeepOpt builds one posterior over
+the full pool, draws one function per candidate, and masks previously selected
+points before each argmax. With `false`, DeepOpt calls BoTorch's
+`MaxPosteriorSampling(model, replacement=True)` directly. This mode **can return
+duplicate candidates** and draws the remaining batch together rather than
+streaming one draw at a time. Neither mode uses BoTorch's without-replacement
+selection.
+
+```python
+from deepopt.models import load_deepopt_wrapper
+
+wrapper = load_deepopt_wrapper("learner_GP.ckpt", device="cpu")
+wrapper.config_settings.set_setting("optimization", {"ts_candidate_pool_size": 2048})
+wrapper.optimize(
+    outfile="suggested_inputs.npy", learner_file="learner_GP.ckpt",
+    acq_method="TS", num_candidates=16, random_seed=123, propose_best=True,
+)
+```
+
+```bash
+deepopt optimize -l learner_GP.ckpt -o suggested_inputs.npy -a TS -q 16 \
+  --ts-candidate-pool-size 2048 --random-seed 123 --propose-best --device cpu
+```
+
+Both settings are available through the existing optimization config, including
+CLI `--config-file ts.yaml`. For example, to allow duplicates:
+
+```yaml
+optimization:
+  ts_unique: false
+  ts_candidate_pool_size: 2048
+```
+
+`-q` is the requested batch size. A null or omitted pool size resolves to
+`max(1024, 4*q)`: this is a **DeepOpt heuristic**, not a BoTorch default or a
+guarantee of adequate search-space coverage. It can be too small, especially in
+higher dimensions. Override it with `optimization.ts_candidate_pool_size` in
+YAML/JSON or `--ts-candidate-pool-size` (the CLI option takes precedence).
+An explicit size must be a positive integer at least `q`; insufficient distinct
+pool points cause an error. Increasing the pool improves available selection
+coverage but dense covariance memory grows quadratically and factorization work
+cubically, in addition to function-sample storage. Independently sampling chunks
+would lose joint GP dependence and is not used.
+
+The seed controls Sobol scrambling and posterior draws. Python defaults to the
+wrapper seed; CLI `--random-seed` defaults to `4321` and is forwarded for both
+legacy and self-describing checkpoints. Use `random_seed=base_seed + iteration`
+for successive iterations. Sampling preserves the caller's CPU and relevant
+CUDA RNG states; reproducibility assumes the same model and numerical environment.
+
+`propose_best=True` prepends the pool's posterior-mean maximizer, removes it from
+the remaining pool, and requests `q-1` stochastic selections. With `q=1`, it
+returns **only the pool's posterior-mean maximizer**, without a function draw.
+The reserved mean maximizer is excluded from subsequent selections in both
+modes. All batch points are distinct only with `ts_unique: true`; previous
+training observations are not explicitly excluded. `get_candidates` returns model
+coordinates and `None` for the acquisition value; `optimize` saves `(q, input_dim)` in original units.
+
+This path supports single-objective, single-fidelity, unbatched `GP`, `delUQ`,
+and `nnEnsemble` models with finite box bounds of positive width. `TabPFN`,
+multi-fidelity models, risk measures, constraints, and subspace optimization are
+unsupported. Unsupported surrogate types and multi-fidelity checkpoints are
+rejected before the model is loaded. The CLI retains its existing
+conditional-option and single-fidelity fidelity-option behavior: irrelevant
+options may be ignored before model validation. Local optimizer restart, raw
+sample, and fantasy budgets apply to other acquisition methods; TS uses pool and
+thread settings. Numerical factorization can require jitter even though no
+observation noise is added to samples.
 
 ## Linear constraints
 
@@ -123,7 +210,7 @@ Nonlinear constraints are currently limited to single-fidelity optimization. The
 
 ## Risk-aware candidate generation
 
-VaR and CVaR risk measures are supported with `EI`, `NEI`, and `KG`. `MaxValEntropy` does not currently support risk measures.
+VaR and CVaR risk measures are supported with `EI`, `NEI`, and `KG`. `MaxValEntropy` and `TS` do not support risk measures.
 
 ```bash
 deepopt optimize \

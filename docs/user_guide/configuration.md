@@ -12,17 +12,17 @@ The following options configure neural-network surrogate training for `nnEnsembl
 
 | Option | Description | Default |
 | ------ | ----------- | ------- |
-| `n_estimators` | Number of neural networks in an `nnEnsemble` model. | `nnEnsemble`: `100` |
-| `ff` | Whether to use Fourier features before the neural network layers. | `True` |
-| `dist` | Initial Fourier-frequency distribution: `uniform`, `gaussian`, or `laplace`. | `uniform` |
-| `mapping_size` | Number of Fourier frequencies when `ff` is enabled. | `128` |
-| `variance` | Scale parameter for the Fourier-frequency distribution. | `0.001` |
+| `n_estimators` | Number of neural networks in an `nnEnsemble` model. | `nnEnsemble`: `10` |
+| `ff` | Whether to use Fourier features before the neural network layers. | `delUQ`: `True`; `nnEnsemble`: `False` |
+| `dist` | Initial Fourier-frequency distribution: `uniform`, `gaussian`, or `laplace`. Used only when `ff` is enabled. | `uniform` |
+| `mapping_size` | Number of Fourier frequencies. Used only when `ff` is enabled. | `128` |
+| `variance` | Scale parameter for the Fourier-frequency distribution. Used only when `ff` is enabled. | `delUQ`: `0.001`; `nnEnsemble`: `0.0015625` |
 | `activation` | Activation function: `relu`, `tanh`, `identity`, or `siren`. | `relu` |
 | `w0` | SIREN initialization scale. | `30` |
 | `n_layers` | Total number of network layers, including first and last layers. | `4` |
 | `hidden_dim` | Width of each hidden layer. | `128` |
-| `dropout` | Whether to use dropout regularization. | `True` |
-| `dropout_prob` | Probability of dropping a neuron when dropout is enabled. | `0.2` |
+| `dropout` | Whether to use dropout regularization. | `delUQ`: `True`; `nnEnsemble`: `False` |
+| `dropout_prob` | Probability of dropping a neuron when dropout is enabled. | `delUQ`: `0.2`; `nnEnsemble`: `0.5` |
 | `activation_first` | When dropout is enabled, whether to apply activation before batchnorm/dropout. | `True` |
 | `batchnorm` | Whether to use batch normalization. | `False` |
 | `opt_type` | Optimizer type: `Adam` or `SGD`. | `Adam` |
@@ -31,7 +31,9 @@ The following options configure neural-network surrogate training for `nnEnsembl
 | `n_epochs` | Number of training epochs. | `delUQ`: `1000`; `nnEnsemble`: `300` |
 | `batch_size` | Training batch size. If larger than the dataset, the whole dataset is used as one batch. | `delUQ`: `1000`; `nnEnsemble`: `128` |
 
-For `nnEnsemble`, older defaults used the misspelled key `droupout_prob`. DeepOpt still accepts that key for compatibility, but new config files should use `dropout_prob`.
+Older `nnEnsemble` defaults used the misspelled key `droupout_prob`. DeepOpt still accepts that key in user config files for compatibility (an explicit `dropout_prob` takes precedence), but new config files should use `dropout_prob`.
+
+The `nnEnsemble` defaults also include the keys `extrapolation_a1` (`0.05`), `extrapolation_a2` (`0.95`), `cutmix` (`False`), `se` (`False`), and `positive_output` (`False`). These are reserved settings that are carried in the configuration but not currently used by model training.
 
 Example:
 
@@ -88,6 +90,8 @@ Any setting specified alongside `profile` overrides that profile value. If `prof
 | `raw_samples_high` / `raw_samples_low` | Number of raw Sobol samples used to initialize local optimization. |
 | `batch_limit_high` / `batch_limit_low` | Number of restart batches evaluated together. Larger values can improve CPU/GPU utilization but increase memory use. |
 | `maxiter` | Maximum local optimizer iterations. |
+| `ts_candidate_pool_size` | TS-only Sobol pool size, independent of batch size. `null` uses the [DeepOpt heuristic](candidate_generation.md#batch-thompson-sampling); see that section for overrides and memory costs. |
+| `ts_unique` | Defaults to `true` for distinct TS selections. `false` uses BoTorch sampling with replacement and can return duplicates; see [batch TS](candidate_generation.md#batch-thompson-sampling). |
 | `n_fantasies` | Number of fantasy models for KG/MES-family acquisition functions. Larger values can improve Monte Carlo accuracy but can be much slower. |
 | `torch_num_threads` | PyTorch intra-op thread count. Use `auto`, an integer, or `null`. |
 | `torch_num_threads_fraction` | Fraction of available CPUs to use when `torch_num_threads: auto` and more than 8 CPUs are available. Default is `0.8`. |
