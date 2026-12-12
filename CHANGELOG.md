@@ -3,7 +3,7 @@
 All notable changes to DeepOpt are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
-## [1.3.0] - Unreleased
+## [1.3.0] - 2026-12-11
 
 ### Changed
 - **New `nnEnsemble` default configuration.** Defaults are now `n_estimators: 10`, `ff: false`, `dropout: false`, `dropout_prob: 0.5`, and `variance: 0.0015625`. All other values are unchanged. Defaults also gain the reserved keys `extrapolation_a1` (`0.05`), `extrapolation_a2` (`0.95`), `cutmix`, `se`, and `positive_output` (all `false`), which training does not use yet. `delUQ` defaults are unchanged.
